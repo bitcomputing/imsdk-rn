@@ -1,0 +1,1262 @@
+diff --git a/JuggleIM/JuggleIM/JuggleIM.h b/JuggleIM/JuggleIM/JuggleIM.h
+index 2c1cfa2..6dcfbcd 100644
+--- a/JuggleIM/JuggleIM/JuggleIM.h
++++ b/JuggleIM/JuggleIM/JuggleIM.h
+@@ -38,7 +38,9 @@ FOUNDATION_EXPORT const unsigned char JuggleIMVersionString[];
+ #import <JuggleIM/JConnectionProtocol.h>
+ #import <JuggleIM/JConversationProtocol.h>
+ #import <JuggleIM/JConversation.h>
++#import <JuggleIM/JConversationBusiness.h>
+ #import <JuggleIM/JConversationInfo.h>
++#import <JuggleIM/JOwnerBusinessConversationsResult.h>
+ #import <JuggleIM/JMessage.h>
+ #import <JuggleIM/JMessageProtocol.h>
+ #import <JuggleIM/JuggleIMConst.h>
+diff --git a/JuggleIM/JuggleIM/internal/JConversationManager.m b/JuggleIM/JuggleIM/internal/JConversationManager.m
+index b5fbea8..d76d6a6 100644
+--- a/JuggleIM/JuggleIM/internal/JConversationManager.m
++++ b/JuggleIM/JuggleIM/internal/JConversationManager.m
+@@ -56,6 +56,73 @@ - (JConversationInfo *)getConversationInfo:(JConversation *)conversation {
+     return [self.core.dbManager getConversationInfo:conversation];
+ }
+ 
++- (void)fetchOwnerBusinessConversationsWithCursor:(nullable NSString *)cursor
++                                            count:(int)count
++                                            kinds:(nullable NSArray<NSString *> *)kinds
++                                  checkPairUnread:(BOOL)checkPairUnread
++                                          success:(void (^)(JOwnerBusinessConversationsResult *result))successBlock
++                                            error:(void (^)(JErrorCode code))errorBlock {
++    __weak typeof(self) weakSelf = self;
++    [self.core.webSocket qryOwnerBusinessConversations:cursor
++                                                 count:count
++                                                 kinds:kinds
++                                       checkPairUnread:checkPairUnread
++                                               success:^(JOwnerBusinessConversationsResult * _Nonnull result) {
++        if (result.conversations.count > 0) {
++            NSMutableArray<JConcreteConversationInfo *> *concreteList = [NSMutableArray array];
++            for (JConversationInfo *item in result.conversations) {
++                if ([item isKindOfClass:[JConcreteConversationInfo class]]) {
++                    [concreteList addObject:(JConcreteConversationInfo *)item];
++                }
++            }
++            if (concreteList.count > 0) {
++                [weakSelf updateUserInfos:concreteList];
++                [weakSelf updateConversationTag:concreteList];
++                [weakSelf.core.dbManager insertConversations:concreteList completion:nil];
++            }
++        }
++        dispatch_async(weakSelf.core.delegateQueue, ^{
++            if (successBlock) {
++                successBlock(result);
++            }
++        });
++    } error:^(JErrorCodeInternal code) {
++        JLogE(@"CONV-OwnerList", @"error code is %lu", (unsigned long)code);
++        dispatch_async(weakSelf.core.delegateQueue, ^{
++            if (errorBlock) {
++                errorBlock((JErrorCode)code);
++            }
++        });
++    }];
++}
++
++- (void)fetchOwnerBusinessConversationWith:(JConversation *)conversation
++                                   success:(void (^)(JConversationInfo *conversationInfo))successBlock
++                                     error:(void (^)(JErrorCode code))errorBlock {
++    __weak typeof(self) weakSelf = self;
++    [self.core.webSocket qryOwnerBusinessConversation:conversation
++                                              success:^(JConcreteConversationInfo * _Nonnull conversationInfo) {
++        if (conversationInfo) {
++            NSArray *list = @[conversationInfo];
++            [weakSelf updateUserInfos:list];
++            [weakSelf updateConversationTag:list];
++            [weakSelf.core.dbManager insertConversations:list completion:nil];
++        }
++        dispatch_async(weakSelf.core.delegateQueue, ^{
++            if (successBlock) {
++                successBlock(conversationInfo);
++            }
++        });
++    } error:^(JErrorCodeInternal code) {
++        JLogE(@"CONV-OwnerItem", @"error code is %lu", (unsigned long)code);
++        dispatch_async(weakSelf.core.delegateQueue, ^{
++            if (errorBlock) {
++                errorBlock((JErrorCode)code);
++            }
++        });
++    }];
++}
++
+ - (NSArray<JConversationInfo *> *)getConversationInfoListWithTypes:(NSArray<NSNumber *> *)conversationTypes
+                                                              count:(int)count
+                                                          timestamp:(long long)ts
+diff --git a/JuggleIM/JuggleIM/internal/core/db/JConversationDB.h b/JuggleIM/JuggleIM/internal/core/db/JConversationDB.h
+index 96a07d4..3d26d08 100644
+--- a/JuggleIM/JuggleIM/internal/core/db/JConversationDB.h
++++ b/JuggleIM/JuggleIM/internal/core/db/JConversationDB.h
+@@ -75,6 +75,7 @@ NS_ASSUME_NONNULL_BEGIN
+ + (NSString *)createConversationTagTable;
+ + (NSString *)createConversationTagIndex;
+ + (NSString *)alterConversationInfoAddSubChannel;
+++ (NSString *)alterConversationInfoAddBusiness;
+ + (NSString *)alterConversationTagAddSubChannel;
+ + (NSString *)dropConversationIndex1;
+ + (NSString *)dropConversationTagIndex1;
+diff --git a/JuggleIM/JuggleIM/internal/core/db/JConversationDB.m b/JuggleIM/JuggleIM/internal/core/db/JConversationDB.m
+index 2e7852f..14855df 100644
+--- a/JuggleIM/JuggleIM/internal/core/db/JConversationDB.m
++++ b/JuggleIM/JuggleIM/internal/core/db/JConversationDB.m
+@@ -39,6 +39,7 @@
+                                         "last_message_mention_info TEXT,"
+                                         "last_message_seq_no INTEGER,"//Sequence number of the last message.
+                                         "unread_tag BOOLEAN,"
++                                        "business_json TEXT,"
+                                         "subchannel VARCHAR (64) DEFAULT ''"
+                                         ")";
+ NSString *const jCreateConversationTagTable = @"CREATE TABLE IF NOT EXISTS conversation_tag ("
+@@ -65,13 +66,13 @@
+                                        "last_read_message_index, last_message_index, is_top, top_time, mute, mention_info,"
+                                        "last_message_type, last_message_client_uid, last_message_client_msg_no, last_message_direction, last_message_state,"
+                                        "last_message_has_read, last_message_timestamp, last_message_sender, last_message_content, last_message_mention_info,"
+-                                       "last_message_seq_no, unread_tag)"
+-                                       "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
++                                       "last_message_seq_no, unread_tag, business_json)"
++                                       "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+ NSString *const jUpdateConversation = @"UPDATE conversation_info SET timestamp=?, last_message_id=?, last_read_message_index=?, "
+                                        "last_message_index=?, is_top=?, top_time=?, mute=?, mention_info=?, last_message_type=?,  "
+                                        "last_message_client_uid=?, last_message_client_msg_no=?, last_message_direction=?, last_message_state=?, "
+                                        "last_message_has_read=?, last_message_timestamp=?, last_message_sender=?, "
+-                                       "last_message_content=?, last_message_mention_info=?, last_message_seq_no=?, unread_tag =?  WHERE conversation_type = ? "
++                                       "last_message_content=?, last_message_mention_info=?, last_message_seq_no=?, unread_tag =?, business_json=?  WHERE conversation_type = ? "
+                                        "AND conversation_id = ? AND subchannel = ?";
+ NSString *const kGetConversation = @"SELECT * FROM conversation_info WHERE conversation_type = ? AND conversation_id = ? AND subchannel = ?";
+ NSString *const jGetConversations = @"SELECT * FROM conversation_info";
+@@ -154,7 +155,9 @@
+ NSString *const jLastMessageSeqNo = @"last_message_seq_no";
+ NSString *const jTotalCount = @"total_count";
+ NSString *const jHasUnread = @"unread_tag";
++NSString *const jBusiness = @"business_json";
+ NSString *const jAlterConversationInfoAddSubChannel = @"ALTER TABLE conversation_info ADD COLUMN subchannel VARCHAR (64) DEFAULT ''";
++NSString *const jAlterConversationInfoAddBusiness = @"ALTER TABLE conversation_info ADD COLUMN business_json TEXT";
+ NSString *const jAlterConversationTagAddSubChannel = @"ALTER TABLE conversation_tag ADD COLUMN subchannel VARCHAR (64) DEFAULT ''";
+ NSString *const jDropConversationIndex1 = @"DROP INDEX IF EXISTS idx_conversation";
+ NSString *const jDropConversationTagIndex1 = @"DROP INDEX IF EXISTS idx_conversation_tag";
+@@ -220,11 +223,16 @@ - (void)insertConversations:(NSArray<JConcreteConversationInfo *> *)conversation
+                 lastMsgMentionInfo = @"";
+             }
+             if (info) {
++                if (!obj.business && info.business) {
++                    obj.business = info.business;
++                }
++                NSString *businessJson = obj.business ? [obj.business toJsonString] : @"";
+                 [updateConversations addObject:obj];
+-                [db executeUpdate:jUpdateConversation, @(obj.sortTime), lastMessage.messageId, @(obj.lastReadMessageIndex), @(obj.lastMessageIndex), @(obj.isTop), @(obj.topTime), @(obj.mute), mentionInfo, lastMessage.contentType, lastMessage.clientUid, @(lastMessage.clientMsgNo),@(lastMessage.direction), @(lastMessage.messageState), @(lastMessage.hasRead), @(lastMessage.timestamp), lastMessage.senderUserId, content, lastMsgMentionInfo, @(lastMessage.seqNo), @(obj.hasUnread), @(obj.conversation.conversationType), obj.conversation.conversationId, obj.conversation.subChannel];
++                [db executeUpdate:jUpdateConversation, @(obj.sortTime), lastMessage.messageId, @(obj.lastReadMessageIndex), @(obj.lastMessageIndex), @(obj.isTop), @(obj.topTime), @(obj.mute), mentionInfo, lastMessage.contentType, lastMessage.clientUid, @(lastMessage.clientMsgNo),@(lastMessage.direction), @(lastMessage.messageState), @(lastMessage.hasRead), @(lastMessage.timestamp), lastMessage.senderUserId, content, lastMsgMentionInfo, @(lastMessage.seqNo), @(obj.hasUnread), businessJson, @(obj.conversation.conversationType), obj.conversation.conversationId, obj.conversation.subChannel];
+             } else {
++                NSString *businessJson = obj.business ? [obj.business toJsonString] : @"";
+                 [insertConversations addObject:obj];
+-                [db executeUpdate:kInsertConversation, @(obj.conversation.conversationType), obj.conversation.conversationId, obj.conversation.subChannel, @(obj.sortTime), lastMessage.messageId, @(obj.lastReadMessageIndex), @(obj.lastMessageIndex), @(obj.isTop), @(obj.topTime), @(obj.mute), mentionInfo, lastMessage.contentType, lastMessage.clientUid, @(lastMessage.clientMsgNo),@(lastMessage.direction), @(lastMessage.messageState), @(lastMessage.hasRead), @(lastMessage.timestamp), lastMessage.senderUserId, content, lastMsgMentionInfo, @(lastMessage.seqNo), @(obj.hasUnread)];
++                [db executeUpdate:kInsertConversation, @(obj.conversation.conversationType), obj.conversation.conversationId, obj.conversation.subChannel, @(obj.sortTime), lastMessage.messageId, @(obj.lastReadMessageIndex), @(obj.lastMessageIndex), @(obj.isTop), @(obj.topTime), @(obj.mute), mentionInfo, lastMessage.contentType, lastMessage.clientUid, @(lastMessage.clientMsgNo),@(lastMessage.direction), @(lastMessage.messageState), @(lastMessage.hasRead), @(lastMessage.timestamp), lastMessage.senderUserId, content, lastMsgMentionInfo, @(lastMessage.seqNo), @(obj.hasUnread), businessJson];
+             }
+         }];
+     }];
+@@ -723,6 +731,10 @@ + (NSString *)alterConversationInfoAddSubChannel {
+     return jAlterConversationInfoAddSubChannel;
+ }
+ 
+++ (NSString *)alterConversationInfoAddBusiness {
++    return jAlterConversationInfoAddBusiness;
++}
++
+ + (NSString *)alterConversationTagAddSubChannel {
+     return jAlterConversationTagAddSubChannel;
+ }
+@@ -796,6 +808,10 @@ - (JConcreteConversationInfo *)conversationInfoWith:(JFMResultSet *)rs {
+     lastMessage.msgIndex = [rs longLongIntForColumn:jLastMessageIndex];
+     info.lastMessage = lastMessage;
+     info.hasUnread = [rs boolForColumn:jHasUnread];
++    NSString *businessJson = [rs stringForColumn:jBusiness];
++    if (businessJson.length > 0) {
++        info.business = [JConversationBusiness fromJsonString:businessJson];
++    }
+     return info;
+ }
+ 
+diff --git a/JuggleIM/JuggleIM/internal/core/db/JVersionDB.m b/JuggleIM/JuggleIM/internal/core/db/JVersionDB.m
+index 22e1b5a..70edd25 100644
+--- a/JuggleIM/JuggleIM/internal/core/db/JVersionDB.m
++++ b/JuggleIM/JuggleIM/internal/core/db/JVersionDB.m
+@@ -13,7 +13,7 @@
+ #import "JMomentDB.h"
+ #import "JE2EEDB.h"
+ 
+-#define jDBVersion 17
++#define jDBVersion 18
+ 
+ NSString *const jCreateVersionTable = @"CREATE TABLE IF NOT EXISTS version (v INTEGER)";
+ NSString *const jGetVersion = @"SELECT v FROM version";
+@@ -116,6 +116,9 @@ - (void)updateTables {
+                 [db executeUpdate:[JE2EEDB createPublicKeyTable]];
+                 [db executeUpdate:[JE2EEDB createPublicKeyIndex]];
+             }
++            if (version < 18) {
++                [db executeUpdate:[JConversationDB alterConversationInfoAddBusiness]];
++            }
+             [db executeUpdate:jUpdateVersion withArgumentsInArray:@[@(jDBVersion)]];
+         }];
+     }
+diff --git a/JuggleIM/JuggleIM/internal/core/network/JWebSocket.h b/JuggleIM/JuggleIM/internal/core/network/JWebSocket.h
+index 07a127e..171a508 100644
+--- a/JuggleIM/JuggleIM/internal/core/network/JWebSocket.h
++++ b/JuggleIM/JuggleIM/internal/core/network/JWebSocket.h
+@@ -170,6 +170,17 @@ NS_ASSUME_NONNULL_BEGIN
+                   success:(void (^)(NSArray *conversations, NSArray *deletedConversations, BOOL isFinished))successBlock
+                     error:(void (^)(JErrorCodeInternal code))errorBlock;
+ 
++- (void)qryOwnerBusinessConversations:(nullable NSString *)cursor
++                                count:(int)count
++                                kinds:(nullable NSArray<NSString *> *)kinds
++                      checkPairUnread:(BOOL)checkPairUnread
++                              success:(void (^)(JOwnerBusinessConversationsResult *result))successBlock
++                                error:(void (^)(JErrorCodeInternal code))errorBlock;
++
++- (void)qryOwnerBusinessConversation:(JConversation *)conversation
++                             success:(void (^)(JConcreteConversationInfo *conversationInfo))successBlock
++                               error:(void (^)(JErrorCodeInternal code))errorBlock;
++
+ - (void)deleteConversationInfo:(JConversation *)conversation
+                         userId:(NSString *)userId
+                        success:(void (^)(long long timestamp))successBlock
+diff --git a/JuggleIM/JuggleIM/internal/core/network/JWebSocket.m b/JuggleIM/JuggleIM/internal/core/network/JWebSocket.m
+index 949dc33..ba081e8 100644
+--- a/JuggleIM/JuggleIM/internal/core/network/JWebSocket.m
++++ b/JuggleIM/JuggleIM/internal/core/network/JWebSocket.m
+@@ -384,7 +384,47 @@ - (void)syncConversations:(long long)startTime
+     });
+ }
+ 
+-- (void)deleteConversationInfo:(JConversation *)conversation
++- (void)qryOwnerBusinessConversations:(nullable NSString *)cursor
++                                count:(int)count
++                                kinds:(nullable NSArray<NSString *> *)kinds
++                      checkPairUnread:(BOOL)checkPairUnread
++                              success:(void (^)(JOwnerBusinessConversationsResult *result))successBlock
++                                error:(void (^)(JErrorCodeInternal code))errorBlock {
++    dispatch_async(self.sendQueue, ^{
++        NSNumber *key = @(self.cmdIndex);
++        NSData *d = [self.pbData qryOwnerBusinessConversationsData:cursor
++                                                             count:count
++                                                             kinds:kinds
++                                                   checkPairUnread:checkPairUnread
++                                                             index:self.cmdIndex++];
++        JLogI(@"WS-Send", @"qryOwnerBusinessConversations, count is %d", count);
++        JTemplateObj<JOwnerBusinessConversationsResult *> *obj = [[JTemplateObj alloc] init];
++        obj.successBlock = successBlock;
++        obj.errorBlock = errorBlock;
++        [self sendData:d
++                   key:key
++                   obj:obj
++                 error:errorBlock];
++    });
++}
++
++- (void)qryOwnerBusinessConversation:(JConversation *)conversation
++                             success:(void (^)(JConcreteConversationInfo *conversationInfo))successBlock
++                               error:(void (^)(JErrorCodeInternal code))errorBlock {
++    dispatch_async(self.sendQueue, ^{
++        NSNumber *key = @(self.cmdIndex);
++        NSData *d = [self.pbData qryOwnerBusinessConversationData:conversation
++                                                            index:self.cmdIndex++];
++        JLogI(@"WS-Send", @"qryOwnerBusinessConversation");
++        JTemplateObj<JConcreteConversationInfo *> *obj = [[JTemplateObj alloc] init];
++        obj.successBlock = successBlock;
++        obj.errorBlock = errorBlock;
++        [self sendData:d
++                   key:key
++                   obj:obj
++                 error:errorBlock];
++    });
++}
+                         userId:(NSString *)userId
+                        success:(void (^)(long long timestamp))successBlock
+                          error:(void (^)(JErrorCodeInternal code))errorBlock {
+@@ -1734,6 +1774,14 @@ - (void)webSocket:(JIMSRWebSocket *)webSocket didReceiveMessageWithData:(NSData
+             JLogI(@"WS-Receive", @"JPBRcvTypeGetUserStatusAck");
+             [self handleTemplateAck:obj.templateAck];
+             break;
++        case JPBRcvTypeQryConversationsAck:
++            JLogI(@"WS-Receive", @"JPBRcvTypeQryConversationsAck");
++            [self handleTemplateAck:obj.templateAck];
++            break;
++        case JPBRcvTypeQryConversationAck:
++            JLogI(@"WS-Receive", @"JPBRcvTypeQryConversationAck");
++            [self handleQryConversationAck:obj.conversationInfoAck];
++            break;
+         case JPBRcvTypeQryPubKeysAck:
+             JLogI(@"WS-Receive", @"JPBRcvTypeQryPubKeysAck");
+             [self handleTemplateAck:obj.templateAck];
+@@ -2015,6 +2063,18 @@ - (void)handleQryReadDetailAck:(JTemplateAck *)ack {
+     }
+ }
+ 
++- (void)handleQryConversationAck:(JConversationInfoAck *)ack {
++    JBlockObj *obj = [self.commandManager removeBlockObjectForKey:@(ack.index)];
++    if ([obj isKindOfClass:[JTemplateObj class]]) {
++        JTemplateObj<JConcreteConversationInfo *> *templateObj = (JTemplateObj *)obj;
++        if (ack.code != 0) {
++            templateObj.errorBlock(ack.code);
++        } else {
++            templateObj.successBlock(ack.conversationInfo);
++        }
++    }
++}
++
+ -(void)handleUploadFileCredCallback:(JQryFileCredAck *)ack {
+     JBlockObj *obj = [self.commandManager removeBlockObjectForKey:@(ack.index)];
+     if ([obj isKindOfClass:[JUploadFileCredBlockObj class]]) {
+diff --git a/JuggleIM/JuggleIM/internal/core/network/data/JPBData.h b/JuggleIM/JuggleIM/internal/core/network/data/JPBData.h
+index 4d5226b..bd616c2 100644
+--- a/JuggleIM/JuggleIM/internal/core/network/data/JPBData.h
++++ b/JuggleIM/JuggleIM/internal/core/network/data/JPBData.h
+@@ -19,6 +19,7 @@
+ #import "JPushData.h"
+ #import "JRtcRoom.h"
+ #import "JE2EEInfo.h"
++#import "JOwnerBusinessConversationsResult.h"
+ 
+ NS_ASSUME_NONNULL_BEGIN
+ 
+@@ -66,7 +67,9 @@ typedef NS_ENUM(NSUInteger, JPBRcvType) {
+     JPBRcvTypeGetFriendInfosAck,
+     JPBRcvTypeGetConversationTagListAck,
+     JPBRcvTypeGetUserStatusAck,
+-    JPBRcvTypeQryPubKeysAck
++    JPBRcvTypeQryPubKeysAck,
++    JPBRcvTypeQryConversationsAck,
++    JPBRcvTypeQryConversationAck
+ };
+ 
+ typedef NS_ENUM(NSUInteger, JPBChrmEventType) {
+@@ -300,6 +303,15 @@ typedef NS_ENUM(NSUInteger, JPBRtcRoomEventType) {
+                  inConversation:(JConversation *)conversation
+                           index:(int)index;
+ 
++- (NSData *)qryOwnerBusinessConversationsData:(nullable NSString *)cursor
++                                        count:(int)count
++                                        kinds:(nullable NSArray <NSString *> *)kinds
++                              checkPairUnread:(BOOL)checkPairUnread
++                                        index:(int)index;
++
++- (NSData *)qryOwnerBusinessConversationData:(JConversation *)conversation
++                                       index:(int)index;
++
+ - (NSData *)getGroupMessageReadDetail:(NSString *)messageId
+                        inConversation:(JConversation *)conversation
+                                 index:(int)index;
+diff --git a/JuggleIM/JuggleIM/internal/core/network/data/JPBData.m b/JuggleIM/JuggleIM/internal/core/network/data/JPBData.m
+index 5523c44..5e98633 100644
+--- a/JuggleIM/JuggleIM/internal/core/network/data/JPBData.m
++++ b/JuggleIM/JuggleIM/internal/core/network/data/JPBData.m
+@@ -116,6 +116,8 @@ typedef NS_ENUM(NSUInteger, JQos) {
+ #define jGetUserSettings @"get_user_settings"
+ #define jLanguage @"language"
+ #define jRtcPing @"rtc_ping"
++#define jQryConvers @"qry_convers"
++#define jQryConver @"qry_conver"
+ 
+ #define jApple @"Apple"
+ #define jNtf @"ntf"
+@@ -2126,6 +2128,12 @@ - (JPBRcvObj *)rcvObjWithData:(NSData *)data {
+                 case JPBRcvTypeSyncConvsAck:
+                     obj = [self syncConversationsAckWithImWebsocketMsg:body];
+                     break;
++                case JPBRcvTypeQryConversationsAck:
++                    obj = [self qryConversationsAckWithImWebsocketMsg:body];
++                    break;
++                case JPBRcvTypeQryConversationAck:
++                    obj = [self qryConversationAckWithImWebsocketMsg:body];
++                    break;
+                 case JPBRcvTypeSyncMsgsAck:
+                     obj = [self syncMsgsAckWithImWebsocketMsg:body];
+                     break;
+@@ -2481,6 +2489,9 @@ - (JConcreteMessage *)messageWithDownMsg:(DownMsg *)downMsg {
+     msg.lifeTimeAfterRead = downMsg.lifeTimeAfterRead;
+     msg.readTime = downMsg.readTime;
+     msg.isMute = downMsg.undisturbType;
++    if (downMsg.hasConversationBusiness) {
++        msg.conversationBusiness = [self conversationBusinessWithPB:downMsg.conversationBusiness];
++    }
+     
+     return msg;
+ }
+@@ -2773,9 +2784,26 @@ - (JConcreteConversationInfo *)conversationWithPBConversation:(Conversation *)co
+         }
+         info.tagIdList = [tagIdList copy];
+     }
++    if (conversation.hasBusiness) {
++        info.business = [self conversationBusinessWithPB:conversation.business];
++    }
+     return info;
+ }
+ 
++- (JConversationBusiness *)conversationBusinessWithPB:(ConversationBusiness *)pb {
++    if (!pb) {
++        return nil;
++    }
++    JConversationBusiness *business = [[JConversationBusiness alloc] init];
++    business.type = pb.type;
++    business.businessId = pb.businessId;
++    if (pb.avatarIdsArray_Count > 0) {
++        business.avatarIds = [pb.avatarIdsArray copy];
++    }
++    business.readOnly = pb.readOnly;
++    return business;
++}
++
+ -(JConversationMentionMessage *)mentionMsgWithPBMentionMsg:(MentionMsg *)mentionMsg{
+     if (mentionMsg == nil) {
+         return nil;
+@@ -2844,6 +2872,102 @@ - (JPBRcvObj *)syncConversationsAckWithImWebsocketMsg:(QueryAckMsgBody *)body {
+     return obj;
+ }
+ 
++- (NSData *)qryOwnerBusinessConversationsData:(nullable NSString *)cursor
++                                        count:(int)count
++                                        kinds:(nullable NSArray<NSString *> *)kinds
++                              checkPairUnread:(BOOL)checkPairUnread
++                                        index:(int)index {
++    QryConversationsReq *req = [[QryConversationsReq alloc] init];
++    req.startTime = 0;
++    req.count = count;
++    req.ownerBusinessList = YES;
++    req.checkPairUnread = checkPairUnread;
++    if (cursor.length > 0) {
++        req.ownerListCursor = cursor;
++    }
++    if (kinds.count > 0) {
++        req.kindsArray = [kinds mutableCopy];
++    }
++    QueryMsgBody *body = [[QueryMsgBody alloc] init];
++    body.index = index;
++    body.topic = jQryConvers;
++    body.data_p = req.data;
++    @synchronized (self) {
++        [self.msgCmdDic setObject:body.topic forKey:@(body.index)];
++    }
++    ImWebsocketMsg *sm = [self createImWebSocketMsgWithQueryMsg:body];
++    return sm.data;
++}
++
++- (NSData *)qryOwnerBusinessConversationData:(JConversation *)conversation
++                                       index:(int)index {
++    QryConverReq *req = [[QryConverReq alloc] init];
++    req.targetId = conversation.conversationId;
++    req.channelType = [self channelTypeFromConversationType:conversation.conversationType];
++    if (conversation.subChannel.length > 0) {
++        req.subChannel = conversation.subChannel;
++    }
++    req.ownerBusinessList = YES;
++    QueryMsgBody *body = [[QueryMsgBody alloc] init];
++    body.index = index;
++    body.topic = jQryConver;
++    body.targetId = conversation.conversationId;
++    body.data_p = req.data;
++    @synchronized (self) {
++        [self.msgCmdDic setObject:body.topic forKey:@(body.index)];
++    }
++    ImWebsocketMsg *sm = [self createImWebSocketMsgWithQueryMsg:body];
++    return sm.data;
++}
++
++- (JPBRcvObj *)qryConversationsAckWithImWebsocketMsg:(QueryAckMsgBody *)body {
++    JPBRcvObj *obj = [[JPBRcvObj alloc] init];
++    NSError *e = nil;
++    QryConversationsResp *resp = [[QryConversationsResp alloc] initWithData:body.data_p error:&e];
++    if (e != nil) {
++        JLogE(@"PB-Parse", @"qry conversations parse error, msg is %@", e.description);
++        obj.rcvType = JPBRcvTypeParseError;
++        return obj;
++    }
++    obj.rcvType = JPBRcvTypeQryConversationsAck;
++    JTemplateAck<JOwnerBusinessConversationsResult *> *a = [[JTemplateAck alloc] init];
++    [a encodeWithQueryAckMsgBody:body];
++    NSMutableArray<JConversationInfo *> *arr = [[NSMutableArray alloc] init];
++    if (resp.conversationsArray_Count > 0) {
++        for (Conversation *conv in resp.conversationsArray) {
++            if (!conv.isDelete) {
++                [arr addObject:[self conversationWithPBConversation:conv]];
++            }
++        }
++    }
++    JOwnerBusinessConversationsResult *result = [[JOwnerBusinessConversationsResult alloc] init];
++    result.conversations = [arr copy];
++    result.isFinished = resp.isFinished;
++    result.ownerBusinessList = resp.ownerBusinessList;
++    result.ownerListCursor = resp.ownerListCursor;
++    result.pairUnread = resp.hasPairUnread ? @(resp.pairUnread) : nil;
++    a.t = result;
++    obj.templateAck = a;
++    return obj;
++}
++
++- (JPBRcvObj *)qryConversationAckWithImWebsocketMsg:(QueryAckMsgBody *)body {
++    JPBRcvObj *obj = [[JPBRcvObj alloc] init];
++    NSError *e = nil;
++    Conversation *pbConv = [[Conversation alloc] initWithData:body.data_p error:&e];
++    if (e != nil) {
++        JLogE(@"PB-Parse", @"qry conversation error, msg is %@", e.description);
++        obj.rcvType = JPBRcvTypeParseError;
++        return obj;
++    }
++    obj.rcvType = JPBRcvTypeQryConversationAck;
++    JConversationInfoAck *a = [[JConversationInfoAck alloc] init];
++    [a encodeWithQueryAckMsgBody:body];
++    a.conversationInfo = [self conversationWithPBConversation:pbConv];
++    obj.conversationInfoAck = a;
++    return obj;
++}
++
+ - (JPBRcvObj *)syncMsgsAckWithImWebsocketMsg:(QueryAckMsgBody *)body {
+     JPBRcvObj *obj = [[JPBRcvObj alloc] init];
+     NSError *e = nil;
+@@ -3585,6 +3709,8 @@ - (JPBRcvType)ackTypeWithCmd:(NSString *)cmd {
+ - (NSDictionary *)cmdAckPair {
+     return @{kQryHisMsgs:@(JPBRcvTypeQryHisMsgsAck),
+              kSyncConvers:@(JPBRcvTypeSyncConvsAck),
++             jQryConvers:@(JPBRcvTypeQryConversationsAck),
++             jQryConver:@(JPBRcvTypeQryConversationAck),
+              kSyncMsgs:@(JPBRcvTypeSyncMsgsAck),
+              kPMsg:@(JPBRcvTypePublishMsgAck),
+              kGMsg:@(JPBRcvTypePublishMsgAck),
+diff --git a/JuggleIM/JuggleIM/internal/proto/appmessages.proto b/JuggleIM/JuggleIM/internal/proto/appmessages.proto
+index 781d1e5..9206959 100644
+--- a/JuggleIM/JuggleIM/internal/proto/appmessages.proto
++++ b/JuggleIM/JuggleIM/internal/proto/appmessages.proto
+@@ -140,10 +140,18 @@ message DownMsg{
+   int64 readTime = 36;
+   FriendInfo friendInfo = 37;
+   UserInfo senderInfo = 38;
+-  DownMsg originalMsg = 39;
++  ConversationBusiness conversationBusiness = 39;
+   E2ESuite e2eSuite = 40;
+ }
+ 
++message ConversationBusiness {
++  string type = 1;
++  string businessId = 2;
++  repeated string avatarIds = 3;
++  bool readOnly = 4;
++  reserved 5;
++}
++
+ message FriendInfo{
+   string friendId = 1;
+   bool isFriend = 2;
+@@ -433,10 +441,18 @@ message QryConversationsReq{
+   string targetId = 5;
+   ChannelType channelType = 6;
+   string tag = 7;
++  string exceptTag = 8;
++  bool ownerBusinessList = 52;
++  string ownerListCursor = 53;
++  repeated string kinds = 54;
++  bool checkPairUnread = 55;
+ }
+ message QryConversationsResp{
+   repeated Conversation conversations = 1;
+   bool isFinished = 2;
++  bool ownerBusinessList = 3;
++  string ownerListCursor = 4;
++  optional bool pairUnread = 5;
+ }
+ message Conversation{
+   string userId = 1;
+@@ -461,6 +477,7 @@ message Conversation{
+   repeated ConverTag converTags = 20;
+   string subChannel = 21;
+   FriendInfo friendInfo = 22;
++  ConversationBusiness business = 23;
+ }
+ 
+ enum UpdLatestMsgAction{
+@@ -605,6 +622,7 @@ message QryConverReq{
+   bool isInner = 3;
+   repeated string userIds = 4;
+   string subChannel = 5;
++  bool ownerBusinessList = 52;
+ }
+ 
+ message TagConvers{
+diff --git a/JuggleIM/JuggleIM/internal/proto/oc/Appmessages.pbobjc.h b/JuggleIM/JuggleIM/internal/proto/oc/Appmessages.pbobjc.h
+index 82ee8ae..381bc25 100644
+--- a/JuggleIM/JuggleIM/internal/proto/oc/Appmessages.pbobjc.h
++++ b/JuggleIM/JuggleIM/internal/proto/oc/Appmessages.pbobjc.h
+@@ -34,6 +34,7 @@ CF_EXTERN_C_BEGIN
+ @class ConverFilter;
+ @class ConverTag;
+ @class Conversation;
++@class ConversationBusiness;
+ @class DownMsg;
+ @class E2ECipher;
+ @class E2ECiphers;
+@@ -760,7 +761,7 @@ typedef GPB_ENUM(DownMsg_FieldNumber) {
+   DownMsg_FieldNumber_ReadTime = 36,
+   DownMsg_FieldNumber_FriendInfo = 37,
+   DownMsg_FieldNumber_SenderInfo = 38,
+-  DownMsg_FieldNumber_OriginalMsg = 39,
++  DownMsg_FieldNumber_ConversationBusiness = 39,
+   DownMsg_FieldNumber_E2ESuite = 40,
+ };
+ 
+@@ -870,9 +871,9 @@ GPB_FINAL @interface DownMsg : GPBMessage
+ /** Test to see if @c senderInfo has been set. */
+ @property(nonatomic, readwrite) BOOL hasSenderInfo;
+ 
+-@property(nonatomic, readwrite, strong, null_resettable) DownMsg *originalMsg;
+-/** Test to see if @c originalMsg has been set. */
+-@property(nonatomic, readwrite) BOOL hasOriginalMsg;
++@property(nonatomic, readwrite, strong, null_resettable) ConversationBusiness *conversationBusiness;
++/** Test to see if @c conversationBusiness has been set. */
++@property(nonatomic, readwrite) BOOL hasConversationBusiness;
+ 
+ @property(nonatomic, readwrite, strong, null_resettable) E2ESuite *e2ESuite;
+ /** Test to see if @c e2ESuite has been set. */
+@@ -1981,6 +1982,11 @@ typedef GPB_ENUM(QryConversationsReq_FieldNumber) {
+   QryConversationsReq_FieldNumber_TargetId = 5,
+   QryConversationsReq_FieldNumber_ChannelType = 6,
+   QryConversationsReq_FieldNumber_Tag = 7,
++  QryConversationsReq_FieldNumber_ExceptTag = 8,
++  QryConversationsReq_FieldNumber_OwnerBusinessList = 52,
++  QryConversationsReq_FieldNumber_OwnerListCursor = 53,
++  QryConversationsReq_FieldNumber_KindsArray = 54,
++  QryConversationsReq_FieldNumber_CheckPairUnread = 55,
+ };
+ 
+ GPB_FINAL @interface QryConversationsReq : GPBMessage
+@@ -1998,6 +2004,17 @@ GPB_FINAL @interface QryConversationsReq : GPBMessage
+ 
+ @property(nonatomic, readwrite, copy, null_resettable) NSString *tag;
+ 
++@property(nonatomic, readwrite, copy, null_resettable) NSString *exceptTag;
++
++@property(nonatomic, readwrite) BOOL ownerBusinessList;
++
++@property(nonatomic, readwrite, copy, null_resettable) NSString *ownerListCursor;
++
++@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<NSString*> *kindsArray;
++@property(nonatomic, readonly) NSUInteger kindsArray_Count;
++
++@property(nonatomic, readwrite) BOOL checkPairUnread;
++
+ @end
+ 
+ /**
+@@ -2017,6 +2034,9 @@ void SetQryConversationsReq_ChannelType_RawValue(QryConversationsReq *message, i
+ typedef GPB_ENUM(QryConversationsResp_FieldNumber) {
+   QryConversationsResp_FieldNumber_ConversationsArray = 1,
+   QryConversationsResp_FieldNumber_IsFinished = 2,
++  QryConversationsResp_FieldNumber_OwnerBusinessList = 3,
++  QryConversationsResp_FieldNumber_OwnerListCursor = 4,
++  QryConversationsResp_FieldNumber_PairUnread = 5,
+ };
+ 
+ GPB_FINAL @interface QryConversationsResp : GPBMessage
+@@ -2027,6 +2047,35 @@ GPB_FINAL @interface QryConversationsResp : GPBMessage
+ 
+ @property(nonatomic, readwrite) BOOL isFinished;
+ 
++@property(nonatomic, readwrite) BOOL ownerBusinessList;
++
++@property(nonatomic, readwrite, copy, null_resettable) NSString *ownerListCursor;
++
++@property(nonatomic, readwrite) BOOL pairUnread;
++@property(nonatomic, readwrite) BOOL hasPairUnread;
++
++@end
++
++#pragma mark - ConversationBusiness
++
++typedef GPB_ENUM(ConversationBusiness_FieldNumber) {
++  ConversationBusiness_FieldNumber_Type = 1,
++  ConversationBusiness_FieldNumber_BusinessId = 2,
++  ConversationBusiness_FieldNumber_AvatarIdsArray = 3,
++  ConversationBusiness_FieldNumber_ReadOnly = 4,
++};
++
++GPB_FINAL @interface ConversationBusiness : GPBMessage
++
++@property(nonatomic, readwrite, copy, null_resettable) NSString *type;
++
++@property(nonatomic, readwrite, copy, null_resettable) NSString *businessId;
++
++@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<NSString*> *avatarIdsArray;
++@property(nonatomic, readonly) NSUInteger avatarIdsArray_Count;
++
++@property(nonatomic, readwrite) BOOL readOnly;
++
+ @end
+ 
+ #pragma mark - Conversation
+@@ -2054,6 +2103,7 @@ typedef GPB_ENUM(Conversation_FieldNumber) {
+   Conversation_FieldNumber_ConverTagsArray = 20,
+   Conversation_FieldNumber_SubChannel = 21,
+   Conversation_FieldNumber_FriendInfo = 22,
++  Conversation_FieldNumber_Business = 23,
+ };
+ 
+ GPB_FINAL @interface Conversation : GPBMessage
+@@ -2114,6 +2164,10 @@ GPB_FINAL @interface Conversation : GPBMessage
+ /** Test to see if @c friendInfo has been set. */
+ @property(nonatomic, readwrite) BOOL hasFriendInfo;
+ 
++@property(nonatomic, readwrite, strong, null_resettable) ConversationBusiness *business;
++/** Test to see if @c business has been set. */
++@property(nonatomic, readwrite) BOOL hasBusiness;
++
+ @end
+ 
+ /**
+@@ -2641,6 +2695,7 @@ typedef GPB_ENUM(QryConverReq_FieldNumber) {
+   QryConverReq_FieldNumber_IsInner = 3,
+   QryConverReq_FieldNumber_UserIdsArray = 4,
+   QryConverReq_FieldNumber_SubChannel = 5,
++  QryConverReq_FieldNumber_OwnerBusinessList = 52,
+ };
+ 
+ GPB_FINAL @interface QryConverReq : GPBMessage
+@@ -2657,6 +2712,8 @@ GPB_FINAL @interface QryConverReq : GPBMessage
+ 
+ @property(nonatomic, readwrite, copy, null_resettable) NSString *subChannel;
+ 
++@property(nonatomic, readwrite) BOOL ownerBusinessList;
++
+ @end
+ 
+ /**
+diff --git a/JuggleIM/JuggleIM/internal/proto/oc/Appmessages.pbobjc.m b/JuggleIM/JuggleIM/internal/proto/oc/Appmessages.pbobjc.m
+index 0f59f7c..7235db1 100644
+--- a/JuggleIM/JuggleIM/internal/proto/oc/Appmessages.pbobjc.m
++++ b/JuggleIM/JuggleIM/internal/proto/oc/Appmessages.pbobjc.m
+@@ -1766,7 +1766,7 @@ @implementation DownMsg
+ @dynamic readTime;
+ @dynamic hasFriendInfo, friendInfo;
+ @dynamic hasSenderInfo, senderInfo;
+-@dynamic hasOriginalMsg, originalMsg;
++@dynamic hasConversationBusiness, conversationBusiness;
+ @dynamic hasE2ESuite, e2ESuite;
+ 
+ typedef struct DownMsg__storage_ {
+@@ -1799,7 +1799,7 @@ @implementation DownMsg
+   NSMutableArray *toUserIdsArray;
+   FriendInfo *friendInfo;
+   UserInfo *senderInfo;
+-  DownMsg *originalMsg;
++  ConversationBusiness *conversationBusiness;
+   E2ESuite *e2ESuite;
+   int64_t msgSeqNo;
+   int64_t msgTime;
+@@ -2150,11 +2150,11 @@ + (GPBDescriptor *)descriptor {
+         .dataType = GPBDataTypeMessage,
+       },
+       {
+-        .name = "originalMsg",
+-        .dataTypeSpecific.clazz = GPBObjCClass(DownMsg),
+-        .number = DownMsg_FieldNumber_OriginalMsg,
++        .name = "conversationBusiness",
++        .dataTypeSpecific.clazz = GPBObjCClass(ConversationBusiness),
++        .number = DownMsg_FieldNumber_ConversationBusiness,
+         .hasIndex = 35,
+-        .offset = (uint32_t)offsetof(DownMsg__storage_, originalMsg),
++        .offset = (uint32_t)offsetof(DownMsg__storage_, conversationBusiness),
+         .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldTextFormatNameCustom),
+         .dataType = GPBDataTypeMessage,
+       },
+@@ -5550,6 +5550,11 @@ @implementation QryConversationsReq
+ @dynamic targetId;
+ @dynamic channelType;
+ @dynamic tag;
++@dynamic exceptTag;
++@dynamic ownerBusinessList;
++@dynamic ownerListCursor;
++@dynamic kindsArray, kindsArray_Count;
++@dynamic checkPairUnread;
+ 
+ typedef struct QryConversationsReq__storage_ {
+   uint32_t _has_storage_[1];
+@@ -5558,6 +5563,9 @@ @implementation QryConversationsReq
+   ChannelType channelType;
+   NSString *targetId;
+   NSString *tag;
++  NSString *exceptTag;
++  NSString *ownerListCursor;
++  NSMutableArray *kindsArray;
+   int64_t startTime;
+ } QryConversationsReq__storage_;
+ 
+@@ -5622,6 +5630,51 @@ + (GPBDescriptor *)descriptor {
+         .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+         .dataType = GPBDataTypeString,
+       },
++      {
++        .name = "exceptTag",
++        .dataTypeSpecific.clazz = Nil,
++        .number = QryConversationsReq_FieldNumber_ExceptTag,
++        .hasIndex = 6,
++        .offset = (uint32_t)offsetof(QryConversationsReq__storage_, exceptTag),
++        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
++        .dataType = GPBDataTypeString,
++      },
++      {
++        .name = "ownerBusinessList",
++        .dataTypeSpecific.clazz = Nil,
++        .number = QryConversationsReq_FieldNumber_OwnerBusinessList,
++        .hasIndex = 7,
++        .offset = 10,
++        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
++        .dataType = GPBDataTypeBool,
++      },
++      {
++        .name = "ownerListCursor",
++        .dataTypeSpecific.clazz = Nil,
++        .number = QryConversationsReq_FieldNumber_OwnerListCursor,
++        .hasIndex = 8,
++        .offset = (uint32_t)offsetof(QryConversationsReq__storage_, ownerListCursor),
++        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
++        .dataType = GPBDataTypeString,
++      },
++      {
++        .name = "kindsArray",
++        .dataTypeSpecific.clazz = Nil,
++        .number = QryConversationsReq_FieldNumber_KindsArray,
++        .hasIndex = GPBNoHasBit,
++        .offset = (uint32_t)offsetof(QryConversationsReq__storage_, kindsArray),
++        .flags = GPBFieldRepeated,
++        .dataType = GPBDataTypeString,
++      },
++      {
++        .name = "checkPairUnread",
++        .dataTypeSpecific.clazz = Nil,
++        .number = QryConversationsReq_FieldNumber_CheckPairUnread,
++        .hasIndex = 9,
++        .offset = 11,
++        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
++        .dataType = GPBDataTypeBool,
++      },
+     };
+     GPBDescriptor *localDescriptor =
+         [GPBDescriptor allocDescriptorForClass:GPBObjCClass(QryConversationsReq)
+@@ -5664,10 +5717,14 @@ @implementation QryConversationsResp
+ 
+ @dynamic conversationsArray, conversationsArray_Count;
+ @dynamic isFinished;
++@dynamic ownerBusinessList;
++@dynamic ownerListCursor;
++@dynamic hasPairUnread, pairUnread;
+ 
+ typedef struct QryConversationsResp__storage_ {
+   uint32_t _has_storage_[1];
+   NSMutableArray *conversationsArray;
++  NSString *ownerListCursor;
+ } QryConversationsResp__storage_;
+ 
+ // This method is threadsafe because it is initially called
+@@ -5695,6 +5752,33 @@ + (GPBDescriptor *)descriptor {
+         .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldTextFormatNameCustom | GPBFieldClearHasIvarOnZero),
+         .dataType = GPBDataTypeBool,
+       },
++      {
++        .name = "ownerBusinessList",
++        .dataTypeSpecific.clazz = Nil,
++        .number = QryConversationsResp_FieldNumber_OwnerBusinessList,
++        .hasIndex = 2,
++        .offset = 3,
++        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
++        .dataType = GPBDataTypeBool,
++      },
++      {
++        .name = "ownerListCursor",
++        .dataTypeSpecific.clazz = Nil,
++        .number = QryConversationsResp_FieldNumber_OwnerListCursor,
++        .hasIndex = 4,
++        .offset = (uint32_t)offsetof(QryConversationsResp__storage_, ownerListCursor),
++        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
++        .dataType = GPBDataTypeString,
++      },
++      {
++        .name = "pairUnread",
++        .dataTypeSpecific.clazz = Nil,
++        .number = QryConversationsResp_FieldNumber_PairUnread,
++        .hasIndex = 5,
++        .offset = 6,
++        .flags = GPBFieldOptional,
++        .dataType = GPBDataTypeBool,
++      },
+     };
+     GPBDescriptor *localDescriptor =
+         [GPBDescriptor allocDescriptorForClass:GPBObjCClass(QryConversationsResp)
+@@ -5745,6 +5829,7 @@ @implementation Conversation
+ @dynamic converTagsArray, converTagsArray_Count;
+ @dynamic subChannel;
+ @dynamic hasFriendInfo, friendInfo;
++@dynamic hasBusiness, business;
+ 
+ typedef struct Conversation__storage_ {
+   uint32_t _has_storage_[1];
+@@ -5763,6 +5848,7 @@ @implementation Conversation
+   NSMutableArray *converTagsArray;
+   NSString *subChannel;
+   FriendInfo *friendInfo;
++  ConversationBusiness *business;
+   int64_t sortTime;
+   int64_t unreadCount;
+   int64_t latestReadIndex;
+@@ -5977,6 +6063,15 @@ + (GPBDescriptor *)descriptor {
+         .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldTextFormatNameCustom),
+         .dataType = GPBDataTypeMessage,
+       },
++      {
++        .name = "business",
++        .dataTypeSpecific.clazz = GPBObjCClass(ConversationBusiness),
++        .number = Conversation_FieldNumber_Business,
++        .hasIndex = 21,
++        .offset = (uint32_t)offsetof(Conversation__storage_, business),
++        .flags = GPBFieldOptional,
++        .dataType = GPBDataTypeMessage,
++      },
+     };
+     GPBDescriptor *localDescriptor =
+         [GPBDescriptor allocDescriptorForClass:GPBObjCClass(Conversation)
+@@ -7613,6 +7708,7 @@ @implementation QryConverReq
+ @dynamic isInner;
+ @dynamic userIdsArray, userIdsArray_Count;
+ @dynamic subChannel;
++@dynamic ownerBusinessList;
+ 
+ typedef struct QryConverReq__storage_ {
+   uint32_t _has_storage_[1];
+@@ -7674,6 +7770,15 @@ + (GPBDescriptor *)descriptor {
+         .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldTextFormatNameCustom | GPBFieldClearHasIvarOnZero),
+         .dataType = GPBDataTypeString,
+       },
++      {
++        .name = "ownerBusinessList",
++        .dataTypeSpecific.clazz = Nil,
++        .number = QryConverReq_FieldNumber_OwnerBusinessList,
++        .hasIndex = 5,
++        .offset = 6,
++        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
++        .dataType = GPBDataTypeBool,
++      },
+     };
+     GPBDescriptor *localDescriptor =
+         [GPBDescriptor allocDescriptorForClass:GPBObjCClass(QryConverReq)
+@@ -12471,6 +12576,82 @@ + (GPBDescriptor *)descriptor {
+ @end
+ 
+ 
++#pragma mark - ConversationBusiness
++
++@implementation ConversationBusiness
++
++@dynamic type;
++@dynamic businessId;
++@dynamic avatarIdsArray, avatarIdsArray_Count;
++@dynamic readOnly;
++
++typedef struct ConversationBusiness__storage_ {
++  uint32_t _has_storage_[1];
++  NSString *type;
++  NSString *businessId;
++  NSMutableArray *avatarIdsArray;
++} ConversationBusiness__storage_;
++
+++ (GPBDescriptor *)descriptor {
++  static GPBDescriptor *descriptor = nil;
++  if (!descriptor) {
++    GPB_DEBUG_CHECK_RUNTIME_VERSIONS();
++    static GPBMessageFieldDescription fields[] = {
++      {
++        .name = "type",
++        .dataTypeSpecific.clazz = Nil,
++        .number = ConversationBusiness_FieldNumber_Type,
++        .hasIndex = 0,
++        .offset = (uint32_t)offsetof(ConversationBusiness__storage_, type),
++        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
++        .dataType = GPBDataTypeString,
++      },
++      {
++        .name = "businessId",
++        .dataTypeSpecific.clazz = Nil,
++        .number = ConversationBusiness_FieldNumber_BusinessId,
++        .hasIndex = 1,
++        .offset = (uint32_t)offsetof(ConversationBusiness__storage_, businessId),
++        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
++        .dataType = GPBDataTypeString,
++      },
++      {
++        .name = "avatarIdsArray",
++        .dataTypeSpecific.clazz = Nil,
++        .number = ConversationBusiness_FieldNumber_AvatarIdsArray,
++        .hasIndex = GPBNoHasBit,
++        .offset = (uint32_t)offsetof(ConversationBusiness__storage_, avatarIdsArray),
++        .flags = GPBFieldRepeated,
++        .dataType = GPBDataTypeString,
++      },
++      {
++        .name = "readOnly",
++        .dataTypeSpecific.clazz = Nil,
++        .number = ConversationBusiness_FieldNumber_ReadOnly,
++        .hasIndex = 2,
++        .offset = 3,
++        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
++        .dataType = GPBDataTypeBool,
++      },
++    };
++    GPBDescriptor *localDescriptor =
++        [GPBDescriptor allocDescriptorForClass:GPBObjCClass(ConversationBusiness)
++                                   messageName:@"ConversationBusiness"
++                               fileDescription:&AppmessagesRoot_FileDescription
++                                        fields:fields
++                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
++                                   storageSize:sizeof(ConversationBusiness__storage_)
++                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown | GPBDescriptorInitializationFlag_ClosedEnumSupportKnown)];
++    #if defined(DEBUG) && DEBUG
++      NSAssert(descriptor == nil, @"Startup recursed!");
++    #endif  // DEBUG
++    descriptor = localDescriptor;
++  }
++  return descriptor;
++}
++
++@end
++
+ #pragma clang diagnostic pop
+ 
+ // @@protoc_insertion_point(global_scope)
+diff --git a/JuggleIM/JuggleIM/model/JConversationBusiness.h b/JuggleIM/JuggleIM/model/JConversationBusiness.h
+new file mode 100644
+index 0000000..392512b
+--- /dev/null
++++ b/JuggleIM/JuggleIM/model/JConversationBusiness.h
+@@ -0,0 +1,22 @@
++//
++//  JConversationBusiness.h
++//  JuggleIM
++//
++
++#import <Foundation/Foundation.h>
++
++NS_ASSUME_NONNULL_BEGIN
++
++@interface JConversationBusiness : NSObject
++
++@property (nonatomic, copy, nullable) NSString *type;
++@property (nonatomic, copy, nullable) NSString *businessId;
++@property (nonatomic, copy, nullable) NSArray<NSString *> *avatarIds;
++@property (nonatomic, assign) BOOL readOnly;
++
++- (NSString *)toJsonString;
+++ (nullable instancetype)fromJsonString:(nullable NSString *)jsonString;
++
++@end
++
++NS_ASSUME_NONNULL_END
+diff --git a/JuggleIM/JuggleIM/model/JConversationBusiness.m b/JuggleIM/JuggleIM/model/JConversationBusiness.m
+new file mode 100644
+index 0000000..1b87161
+--- /dev/null
++++ b/JuggleIM/JuggleIM/model/JConversationBusiness.m
+@@ -0,0 +1,73 @@
++//
++//  JConversationBusiness.m
++//  JuggleIM
++//
++
++#import "JConversationBusiness.h"
++
++@implementation JConversationBusiness
++
++- (NSString *)toJsonString {
++    NSMutableDictionary *dict = [NSMutableDictionary dictionary];
++    if (self.type.length > 0) {
++        dict[@"type"] = self.type;
++    }
++    if (self.businessId.length > 0) {
++        dict[@"businessId"] = self.businessId;
++    }
++    if (self.avatarIds.count > 0) {
++        dict[@"avatarIds"] = self.avatarIds;
++    }
++    if (self.readOnly) {
++        dict[@"readOnly"] = @(YES);
++    }
++    if (dict.count == 0) {
++        return @"";
++    }
++    NSData *data = [NSJSONSerialization dataWithJSONObject:dict options:0 error:nil];
++    if (!data) {
++        return @"";
++    }
++    return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"";
++}
++
+++ (nullable instancetype)fromJsonString:(nullable NSString *)jsonString {
++    if (jsonString.length == 0) {
++        return nil;
++    }
++    NSData *data = [jsonString dataUsingEncoding:NSUTF8StringEncoding];
++    if (!data) {
++        return nil;
++    }
++    id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
++    if (![obj isKindOfClass:[NSDictionary class]]) {
++        return nil;
++    }
++    NSDictionary *dict = (NSDictionary *)obj;
++    JConversationBusiness *business = [[JConversationBusiness alloc] init];
++    id typeVal = dict[@"type"];
++    if ([typeVal isKindOfClass:[NSString class]]) {
++        business.type = typeVal;
++    }
++    id bizIdVal = dict[@"businessId"];
++    if ([bizIdVal isKindOfClass:[NSString class]]) {
++        business.businessId = bizIdVal;
++    }
++    id avatarIdsVal = dict[@"avatarIds"];
++    if ([avatarIdsVal isKindOfClass:[NSArray class]]) {
++        NSMutableArray<NSString *> *ids = [NSMutableArray array];
++        for (id item in (NSArray *)avatarIdsVal) {
++            if ([item isKindOfClass:[NSString class]]) {
++                [ids addObject:item];
++            }
++        }
++        business.avatarIds = [ids copy];
++    }
++    id readOnlyVal = dict[@"readOnly"];
++    if ([readOnlyVal respondsToSelector:@selector(boolValue)]) {
++        business.readOnly = [readOnlyVal boolValue];
++    }
++    return business;
++}
++
++@end
+diff --git a/JuggleIM/JuggleIM/model/JConversationInfo.h b/JuggleIM/JuggleIM/model/JConversationInfo.h
+index 8c0e143..d4897df 100644
+--- a/JuggleIM/JuggleIM/model/JConversationInfo.h
++++ b/JuggleIM/JuggleIM/model/JConversationInfo.h
+@@ -10,6 +10,7 @@
+ #import <JuggleIM/JConversation.h>
+ #import <JuggleIM/JMessage.h>
+ #import <JuggleIM/JConversationMentionInfo.h>
++#import <JuggleIM/JConversationBusiness.h>
+ 
+ 
+ @interface JConversationInfo : NSObject
+@@ -41,6 +42,8 @@
+ @property (nonatomic, copy) NSString *name;
+ /// Conversation avatar
+ @property (nonatomic, copy) NSString *portrait;
++/// Business metadata
++@property (nonatomic, strong, nullable) JConversationBusiness *business;
+ 
+ @end
+ 
+diff --git a/JuggleIM/JuggleIM/model/JMessage.h b/JuggleIM/JuggleIM/model/JMessage.h
+index 79da7f3..c55a844 100644
+--- a/JuggleIM/JuggleIM/model/JMessage.h
++++ b/JuggleIM/JuggleIM/model/JMessage.h
+@@ -12,6 +12,7 @@
+ #import <JuggleIM/JGroupMessageReadInfo.h>
+ #import <JuggleIM/JUserInfo.h>
+ #import <JuggleIM/JMessageOptions.h>
++#import <JuggleIM/JConversationBusiness.h>
+ 
+ /// Message direction, send/receive
+ typedef NS_ENUM(NSUInteger, JMessageDirection) {
+@@ -79,4 +80,6 @@ typedef NS_ENUM(NSUInteger, JMessageState) {
+ @property (nonatomic, copy) NSString *senderName;
+ /// Sender avatar URL
+ @property (nonatomic, copy) NSString *senderPortrait;
++/// Business metadata for the message's conversation
++@property (nonatomic, strong, nullable) JConversationBusiness *conversationBusiness;
+ @end
+diff --git a/JuggleIM/JuggleIM/model/JOwnerBusinessConversationsResult.h b/JuggleIM/JuggleIM/model/JOwnerBusinessConversationsResult.h
+new file mode 100644
+index 0000000..071c363
+--- /dev/null
++++ b/JuggleIM/JuggleIM/model/JOwnerBusinessConversationsResult.h
+@@ -0,0 +1,21 @@
++//
++//  JOwnerBusinessConversationsResult.h
++//  JuggleIM
++//
++
++#import <Foundation/Foundation.h>
++#import <JuggleIM/JConversationInfo.h>
++
++NS_ASSUME_NONNULL_BEGIN
++
++@interface JOwnerBusinessConversationsResult : NSObject
++
++@property (nonatomic, copy) NSArray<JConversationInfo *> *conversations;
++@property (nonatomic, assign) BOOL isFinished;
++@property (nonatomic, assign) BOOL ownerBusinessList;
++@property (nonatomic, copy, nullable) NSString *ownerListCursor;
++@property (nonatomic, strong, nullable) NSNumber *pairUnread;
++
++@end
++
++NS_ASSUME_NONNULL_END
+diff --git a/JuggleIM/JuggleIM/model/JOwnerBusinessConversationsResult.m b/JuggleIM/JuggleIM/model/JOwnerBusinessConversationsResult.m
+new file mode 100644
+index 0000000..6662d03
+--- /dev/null
++++ b/JuggleIM/JuggleIM/model/JOwnerBusinessConversationsResult.m
+@@ -0,0 +1,17 @@
++//
++//  JOwnerBusinessConversationsResult.m
++//  JuggleIM
++//
++
++#import "JOwnerBusinessConversationsResult.h"
++
++@implementation JOwnerBusinessConversationsResult
++
++- (instancetype)init {
++    if (self = [super init]) {
++        _conversations = @[];
++    }
++    return self;
++}
++
++@end
+diff --git a/JuggleIM/JuggleIM/protocol/JConversationProtocol.h b/JuggleIM/JuggleIM/protocol/JConversationProtocol.h
+index ccc9975..0b5c20a 100644
+--- a/JuggleIM/JuggleIM/protocol/JConversationProtocol.h
++++ b/JuggleIM/JuggleIM/protocol/JConversationProtocol.h
+@@ -10,6 +10,7 @@
+ #import <JuggleIM/JuggleIMConst.h>
+ #import <JuggleIM/JGetConversationOptions.h>
+ #import <JuggleIM/JConversationTagInfo.h>
++#import <JuggleIM/JOwnerBusinessConversationsResult.h>
+ 
+ @protocol JConversationDelegate <NSObject>
+ 
+@@ -86,6 +87,17 @@
+ /// - Parameter conversation: Conversation identifier.
+ - (JConversationInfo *)getConversationInfo:(JConversation *)conversation;
+ 
++- (void)fetchOwnerBusinessConversationsWithCursor:(nullable NSString *)cursor
++                                            count:(int)count
++                                            kinds:(nullable NSArray<NSString *> *)kinds
++                                  checkPairUnread:(BOOL)checkPairUnread
++                                          success:(void (^)(JOwnerBusinessConversationsResult *result))successBlock
++                                            error:(void (^)(JErrorCode code))errorBlock;
++
++- (void)fetchOwnerBusinessConversationWith:(JConversation *)conversation
++                                   success:(void (^)(JConversationInfo *conversationInfo))successBlock
++                                     error:(void (^)(JErrorCode code))errorBlock;
++
+ 
+ /// Deletes a specific conversation.
+ /// - Parameter conversation: Conversation identifier.

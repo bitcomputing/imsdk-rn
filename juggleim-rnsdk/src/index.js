@@ -688,6 +688,14 @@ class JuggleIM {
     return JMI.createConversationInfo(conversation);
   }
 
+  static fetchOwnerBusinessConversations(options = {}) {
+    return JMI.fetchOwnerBusinessConversations(options);
+  }
+
+  static fetchOwnerBusinessConversation(conversation) {
+    return JMI.fetchOwnerBusinessConversation(conversation);
+  }
+
   /**
    * 删除会话信息
    * @param {object} conversation - 会话对象

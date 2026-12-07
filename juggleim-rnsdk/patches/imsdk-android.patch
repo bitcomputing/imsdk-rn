@@ -1,0 +1,875 @@
+diff --git a/JuggleIM/src/main/java/com/juggle/im/interfaces/IConversationManager.java b/JuggleIM/src/main/java/com/juggle/im/interfaces/IConversationManager.java
+index 6f4df24..57a28e3 100644
+--- a/JuggleIM/src/main/java/com/juggle/im/interfaces/IConversationManager.java
++++ b/JuggleIM/src/main/java/com/juggle/im/interfaces/IConversationManager.java
+@@ -2,7 +2,8 @@ package com.juggle.im.interfaces;
+ 
+ import com.juggle.im.JIMConst;
+ import com.juggle.im.model.Conversation;
+-import com.juggle.im.model.ConversationInfo;
++import com.juggle.im.model.ConversationInfo;
++import com.juggle.im.model.OwnerBusinessConversationsResult;
+ import com.juggle.im.model.ConversationTagInfo;
+ import com.juggle.im.model.GetConversationOptions;
+ 
+@@ -22,7 +23,21 @@ public interface IConversationManager {
+         void onError(int errorCode);
+     }
+ 
+-    void createConversationInfo(Conversation conversation, ICreateConversationInfoCallback callback);
++    void createConversationInfo(Conversation conversation, ICreateConversationInfoCallback callback);
++
++    interface IFetchOwnerBusinessConversationsCallback {
++        void onSuccess(OwnerBusinessConversationsResult result);
++
++        void onError(int errorCode);
++    }
++
++    void fetchOwnerBusinessConversations(String cursor,
++                                         int count,
++                                         String[] kinds,
++                                         boolean checkPairUnread,
++                                         IFetchOwnerBusinessConversationsCallback callback);
++
++    void fetchOwnerBusinessConversation(Conversation conversation, ICreateConversationInfoCallback callback);
+ 
+     List<ConversationInfo> getConversationInfoList();
+ 
+diff --git a/JuggleIM/src/main/java/com/juggle/im/internal/ConversationManager.java b/JuggleIM/src/main/java/com/juggle/im/internal/ConversationManager.java
+index f0d713c..f2caa21 100644
+--- a/JuggleIM/src/main/java/com/juggle/im/internal/ConversationManager.java
++++ b/JuggleIM/src/main/java/com/juggle/im/internal/ConversationManager.java
+@@ -28,6 +28,7 @@ import com.juggle.im.model.GroupInfo;
+ import com.juggle.im.model.Message;
+ import com.juggle.im.model.MessageContent;
+ import com.juggle.im.model.MessageMentionInfo;
++import com.juggle.im.model.OwnerBusinessConversationsResult;
+ import com.juggle.im.model.UserInfo;
+ 
+ import java.util.ArrayList;
+@@ -82,6 +83,86 @@ public class ConversationManager implements IConversationManager, MessageManager
+         });
+     }
+ 
++    @Override
++    public void fetchOwnerBusinessConversations(String cursor,
++                                                int count,
++                                                String[] kinds,
++                                                boolean checkPairUnread,
++                                                IFetchOwnerBusinessConversationsCallback callback) {
++        if (mCore.getWebSocket() == null) {
++            int errorCode = JErrorCode.CONNECTION_UNAVAILABLE;
++            JLogger.e("CONV-OwnerList", "fail, code is " + errorCode);
++            if (callback != null) {
++                mCore.getCallbackHandler().post(() -> callback.onError(errorCode));
++            }
++            return;
++        }
++        mCore.getWebSocket().qryOwnerBusinessConversations(cursor, count, kinds, checkPairUnread, mCore.getUserId(), new WebSocketDataCallback<OwnerBusinessConversationsResult>() {
++            @Override
++            public void onSuccess(OwnerBusinessConversationsResult result) {
++                if (result != null && result.getConversations() != null && !result.getConversations().isEmpty()) {
++                    List<ConcreteConversationInfo> concreteList = new ArrayList<>();
++                    for (ConversationInfo item : result.getConversations()) {
++                        if (item instanceof ConcreteConversationInfo) {
++                            concreteList.add((ConcreteConversationInfo) item);
++                        }
++                    }
++                    if (!concreteList.isEmpty()) {
++                        updateUserInfo(concreteList);
++                        updateConversationTag(concreteList);
++                        mCore.getDbManager().insertConversations(concreteList, null);
++                    }
++                }
++                if (callback != null) {
++                    mCore.getCallbackHandler().post(() -> callback.onSuccess(result));
++                }
++            }
++
++            @Override
++            public void onError(int errorCode) {
++                JLogger.e("CONV-OwnerList", "fail, code is " + errorCode);
++                if (callback != null) {
++                    mCore.getCallbackHandler().post(() -> callback.onError(errorCode));
++                }
++            }
++        });
++    }
++
++    @Override
++    public void fetchOwnerBusinessConversation(Conversation conversation, ICreateConversationInfoCallback callback) {
++        if (mCore.getWebSocket() == null) {
++            int errorCode = JErrorCode.CONNECTION_UNAVAILABLE;
++            JLogger.e("CONV-OwnerItem", "fail, code is " + errorCode);
++            if (callback != null) {
++                mCore.getCallbackHandler().post(() -> callback.onError(errorCode));
++            }
++            return;
++        }
++        mCore.getWebSocket().qryOwnerBusinessConversation(conversation, mCore.getUserId(), new WebSocketDataCallback<ConcreteConversationInfo>() {
++            @Override
++            public void onSuccess(ConcreteConversationInfo conversationInfo) {
++                if (conversationInfo != null) {
++                    List<ConcreteConversationInfo> concreteList = new ArrayList<>();
++                    concreteList.add(conversationInfo);
++                    updateUserInfo(concreteList);
++                    updateConversationTag(concreteList);
++                    mCore.getDbManager().insertConversations(concreteList, null);
++                }
++                if (callback != null) {
++                    mCore.getCallbackHandler().post(() -> callback.onSuccess(conversationInfo));
++                }
++            }
++
++            @Override
++            public void onError(int errorCode) {
++                JLogger.e("CONV-OwnerItem", "fail, code is " + errorCode);
++                if (callback != null) {
++                    mCore.getCallbackHandler().post(() -> callback.onError(errorCode));
++                }
++            }
++        });
++    }
++
+     @Override
+     public List<ConversationInfo> getConversationInfoList() {
+         return mCore.getDbManager().getConversationInfoList();
+diff --git a/JuggleIM/src/main/java/com/juggle/im/internal/core/db/ConversationSql.java b/JuggleIM/src/main/java/com/juggle/im/internal/core/db/ConversationSql.java
+index 686052d..673123d 100644
+--- a/JuggleIM/src/main/java/com/juggle/im/internal/core/db/ConversationSql.java
++++ b/JuggleIM/src/main/java/com/juggle/im/internal/core/db/ConversationSql.java
+@@ -10,6 +10,7 @@ import com.juggle.im.internal.ContentTypeCenter;
+ import com.juggle.im.internal.model.ConcreteConversationInfo;
+ import com.juggle.im.internal.model.ConcreteMessage;
+ import com.juggle.im.model.Conversation;
++import com.juggle.im.model.ConversationBusiness;
+ import com.juggle.im.model.ConversationMentionInfo;
+ import com.juggle.im.model.ConversationTagInfo;
+ import com.juggle.im.model.GetConversationOptions;
+@@ -82,6 +83,10 @@ class ConversationSql {
+         }
+         boolean hasUnread = CursorHelper.readInt(cursor, COL_UNREAD_TAG) != 0;
+         info.setUnread(hasUnread);
++        String businessJson = CursorHelper.readString(cursor, COL_BUSINESS);
++        if (!TextUtils.isEmpty(businessJson)) {
++            info.setBusiness(ConversationBusiness.fromJson(businessJson));
++        }
+         return info;
+     }
+ 
+@@ -129,19 +134,20 @@ class ConversationSql {
+         }
+         args[18] = lastMessage == null ? 0 : lastMessage.getSeqNo();
+         args[19] = info.hasUnread();
+-        args[20] = info.getConversation().getConversationType().getValue();
+-        args[21] = info.getConversation().getConversationId();
++        args[20] = info.getBusiness() != null ? info.getBusiness().encodeToJson() : "";
++        args[21] = info.getConversation().getConversationType().getValue();
++        args[22] = info.getConversation().getConversationId();
+         if (info.getConversation().getSubChannel() != null) {
+-            args[22] = info.getConversation().getSubChannel();
++            args[23] = info.getConversation().getSubChannel();
+         } else {
+-            args[22] = "";
++            args[23] = "";
+         }
+         return args;
+     }
+ 
+     static Object[] argsWithInsertConcreteConversationInfo(ConcreteConversationInfo info) {
+         ConcreteMessage lastMessage = (ConcreteMessage) info.getLastMessage();
+-        Object[] args = new Object[23];
++        Object[] args = new Object[24];
+         int i = 0;
+         args[i++] = info.getConversation().getConversationType().getValue();
+         args[i++] = info.getConversation().getConversationId();
+@@ -181,7 +187,8 @@ class ConversationSql {
+             args[i++] = "";
+         }
+         args[i++] = lastMessage == null ? 0 : lastMessage.getSeqNo();
+-        args[i] = info.hasUnread();
++        args[i++] = info.hasUnread();
++        args[i] = info.getBusiness() != null ? info.getBusiness().encodeToJson() : "";
+         return args;
+     }
+ 
+@@ -397,6 +404,7 @@ class ConversationSql {
+             + "last_message_mention_info TEXT,"
+             + "last_message_seq_no INTEGER,"
+             + "unread_tag BOOLEAN,"
++            + "business_json TEXT,"
+             + "subchannel VARCHAR (64) DEFAULT ''"
+             + ")";
+     static final String SQL_CREATE_INDEX = "CREATE UNIQUE INDEX IF NOT EXISTS idx_conversation ON conversation_info(conversation_type, conversation_id)";
+@@ -419,18 +427,19 @@ class ConversationSql {
+             + ")";
+     static final String SQL_CREATE_TAG_INFO_INDEX = "CREATE UNIQUE INDEX IF NOT EXISTS idx_tag_info ON conversation_tag_info(tag_id)";
+     static final String SQL_ADD_COLUMN_UNREAD_TAG = "ALTER TABLE conversation_info ADD COLUMN unread_tag BOOLEAN";
++    static final String SQL_ALTER_CONVERSATION_INFO_ADD_BUSINESS = "ALTER TABLE conversation_info ADD COLUMN business_json TEXT";
+     static final String SQL_INSERT_CONVERSATION = "INSERT OR REPLACE INTO conversation_info"
+             + "(conversation_type, conversation_id, subchannel, timestamp, last_message_id,"
+             + "last_read_message_index, last_message_index, is_top, top_time, mute, mention_info,"
+             + "last_message_type, last_message_client_uid, last_message_client_msg_no, last_message_direction, last_message_state,"
+             + "last_message_has_read, last_message_timestamp, last_message_sender, last_message_content, last_message_mention_info,"
+-            + "last_message_seq_no, unread_tag) "
+-            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
++            + "last_message_seq_no, unread_tag, business_json) "
++            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+     static final String SQL_UPDATE_CONVERSATION = "UPDATE conversation_info SET timestamp=?, last_message_id=?, last_read_message_index=?, "
+             + "last_message_index=?, is_top=?, top_time=?, mute=?, mention_info=?, last_message_type=?,  "
+             + "last_message_client_uid=?, last_message_client_msg_no=?, last_message_direction=?, last_message_state=?, "
+             + "last_message_has_read=?, last_message_timestamp=?, last_message_sender=?, "
+-            + "last_message_content=?, last_message_mention_info=?, last_message_seq_no=?, unread_tag=? WHERE conversation_type = ? "
++            + "last_message_content=?, last_message_mention_info=?, last_message_seq_no=?, unread_tag=?, business_json=? WHERE conversation_type = ? "
+             + "AND conversation_id = ? AND subchannel = ?";
+     static final String SQL_GET_CONVERSATIONS = "SELECT * FROM conversation_info";
+     static final String SQL_ORDER_BY_TOP_TOPTIME_TIME = " ORDER BY is_top DESC, top_time DESC, timestamp DESC";
+@@ -543,5 +552,6 @@ class ConversationSql {
+     static final String COL_LAST_MESSAGE_MENTION_INFO = "last_message_mention_info";
+     static final String COL_TOTAL_COUNT = "total_count";
+     static final String COL_UNREAD_TAG = "unread_tag";
++    static final String COL_BUSINESS = "business_json";
+     static final String COL_SUB_CHANNEL = "subchannel";
+ }
+diff --git a/JuggleIM/src/main/java/com/juggle/im/internal/core/db/DBHelper.java b/JuggleIM/src/main/java/com/juggle/im/internal/core/db/DBHelper.java
+index 0f91afa..9ffc19a 100644
+--- a/JuggleIM/src/main/java/com/juggle/im/internal/core/db/DBHelper.java
++++ b/JuggleIM/src/main/java/com/juggle/im/internal/core/db/DBHelper.java
+@@ -218,7 +218,14 @@ public class DBHelper extends SQLiteOpenHelper {
+                 e.printStackTrace();
+             }
+         }
++        if (oldVersion < 24) {
++            try {
++                sqLiteDatabase.execSQL(ConversationSql.SQL_ALTER_CONVERSATION_INFO_ADD_BUSINESS);
++            } catch (SQLiteException e) {
++                e.printStackTrace();
++            }
++        }
+     }
+ 
+-    private final static int version = 23;
++    private final static int version = 24;
+ }
+diff --git a/JuggleIM/src/main/java/com/juggle/im/internal/core/db/DBManager.java b/JuggleIM/src/main/java/com/juggle/im/internal/core/db/DBManager.java
+index 0531319..d845392 100644
+--- a/JuggleIM/src/main/java/com/juggle/im/internal/core/db/DBManager.java
++++ b/JuggleIM/src/main/java/com/juggle/im/internal/core/db/DBManager.java
+@@ -184,6 +184,9 @@ public class DBManager {
+             for (ConcreteConversationInfo info : list) {
+                 ConcreteConversationInfo dbInfo = getConversationInfo(info.getConversation());
+                 if (dbInfo != null) {
++                    if (info.getBusiness() == null && dbInfo.getBusiness() != null) {
++                        info.setBusiness(dbInfo.getBusiness());
++                    }
+                     updateConversations.add(info);
+                     Object[] args = ConversationSql.argsWithUpdateConcreteConversationInfo(info);
+                     execSQL(ConversationSql.SQL_UPDATE_CONVERSATION, args);
+diff --git a/JuggleIM/src/main/java/com/juggle/im/internal/core/network/JWebSocket.java b/JuggleIM/src/main/java/com/juggle/im/internal/core/network/JWebSocket.java
+index 5db8d8b..b078bf6 100644
+--- a/JuggleIM/src/main/java/com/juggle/im/internal/core/network/JWebSocket.java
++++ b/JuggleIM/src/main/java/com/juggle/im/internal/core/network/JWebSocket.java
+@@ -34,6 +34,7 @@ import com.juggle.im.internal.core.network.wscallback.WebSocketDataCallback;
+ import com.juggle.im.internal.core.network.wscallback.WebSocketSimpleCallback;
+ import com.juggle.im.internal.core.network.wscallback.WebSocketTimestampCallback;
+ import com.juggle.im.internal.model.ChatroomAttributeItem;
++import com.juggle.im.internal.model.ConcreteConversationInfo;
+ import com.juggle.im.internal.model.ConcreteMessage;
+ import com.juggle.im.internal.model.E2EEInfo;
+ import com.juggle.im.internal.model.MergeInfo;
+@@ -43,6 +44,7 @@ import com.juggle.im.internal.util.JUtility;
+ import com.juggle.im.model.Conversation;
+ import com.juggle.im.model.ConversationTagInfo;
+ import com.juggle.im.model.FriendInfo;
++import com.juggle.im.model.OwnerBusinessConversationsResult;
+ import com.juggle.im.model.GroupInfo;
+ import com.juggle.im.model.GroupMessageReadInfoDetail;
+ import com.juggle.im.model.MediaMessageContent;
+@@ -250,6 +252,33 @@ public class JWebSocket implements WebSocketCommandManager.CommandTimeoutListene
+         });
+     }
+ 
++    public void qryOwnerBusinessConversations(String cursor,
++                                              int count,
++                                              String[] kinds,
++                                              boolean checkPairUnread,
++                                              String userId,
++                                              WebSocketDataCallback<OwnerBusinessConversationsResult> callback) {
++        mSendHandler.post(() -> {
++            Integer key = mCmdIndex;
++            byte[] bytes = mPbData.qryOwnerBusinessConversationsData(cursor, count, kinds, checkPairUnread, userId, mCmdIndex++);
++            mWebSocketCommandManager.putCommand(key, callback);
++            JLogger.i("WS-Send", "qryOwnerBusinessConversations, count is " + count);
++            sendWhenOpenInternal(bytes);
++        });
++    }
++
++    public void qryOwnerBusinessConversation(Conversation conversation,
++                                             String userId,
++                                             WebSocketDataCallback<ConcreteConversationInfo> callback) {
++        mSendHandler.post(() -> {
++            Integer key = mCmdIndex;
++            byte[] bytes = mPbData.qryOwnerBusinessConversationData(conversation, userId, mCmdIndex++);
++            mWebSocketCommandManager.putCommand(key, callback);
++            JLogger.i("WS-Send", "qryOwnerBusinessConversation");
++            sendWhenOpenInternal(bytes);
++        });
++    }
++
+     public void syncMessages(long receiveTime,
+                              long sendTime,
+                              String userId,
+@@ -1061,6 +1090,12 @@ public class JWebSocket implements WebSocketCommandManager.CommandTimeoutListene
+             case PBRcvObj.PBRcvType.syncConversationsAck:
+                 handleSyncConversationAck(obj.mSyncConvAck);
+                 break;
++            case PBRcvObj.PBRcvType.qryConversationsAck:
++                handleQryConversationsAck(obj.mQryConvAck);
++                break;
++            case PBRcvObj.PBRcvType.qryConversationAck:
++                handleQryConversationAck(obj.mConversationInfoAck);
++                break;
+             case PBRcvObj.PBRcvType.publishMsg:
+                 handleReceiveMessage(obj.mPublishMsgBody);
+                 break;
+@@ -1341,6 +1376,36 @@ public class JWebSocket implements WebSocketCommandManager.CommandTimeoutListene
+         }
+     }
+ 
++    @SuppressWarnings("unchecked")
++    private void handleQryConversationsAck(PBRcvObj.QryConvAck ack) {
++        JLogger.i("WS-Receive", "handleQryConversationsAck, code is " + ack.code);
++        IWebSocketCallback c = mWebSocketCommandManager.removeCommand(ack.index);
++        if (c == null) return;
++        if (c instanceof WebSocketDataCallback) {
++            WebSocketDataCallback<OwnerBusinessConversationsResult> callback = (WebSocketDataCallback<OwnerBusinessConversationsResult>) c;
++            if (ack.code != 0) {
++                callback.onError(ack.code);
++            } else {
++                callback.onSuccess(ack.result);
++            }
++        }
++    }
++
++    @SuppressWarnings("unchecked")
++    private void handleQryConversationAck(PBRcvObj.ConversationInfoAck ack) {
++        JLogger.i("WS-Receive", "handleQryConversationAck, code is " + ack.code);
++        IWebSocketCallback c = mWebSocketCommandManager.removeCommand(ack.index);
++        if (c == null) return;
++        if (c instanceof WebSocketDataCallback) {
++            WebSocketDataCallback<ConcreteConversationInfo> callback = (WebSocketDataCallback<ConcreteConversationInfo>) c;
++            if (ack.code != 0) {
++                callback.onError(ack.code);
++            } else {
++                callback.onSuccess(ack.conversationInfo);
++            }
++        }
++    }
++
+     private void handleSyncMsgAck(PBRcvObj.QryHisMsgAck ack) {
+         JLogger.i("WS-Receive", "handleSyncMsgAck");
+         IWebSocketCallback c = mWebSocketCommandManager.removeCommand(ack.index);
+diff --git a/JuggleIM/src/main/java/com/juggle/im/internal/core/network/PBData.java b/JuggleIM/src/main/java/com/juggle/im/internal/core/network/PBData.java
+index 3442179..4e7b49d 100644
+--- a/JuggleIM/src/main/java/com/juggle/im/internal/core/network/PBData.java
++++ b/JuggleIM/src/main/java/com/juggle/im/internal/core/network/PBData.java
+@@ -20,10 +20,13 @@ import com.juggle.im.call.model.CallMember;
+ import com.juggle.im.interfaces.IMessageManager;
+ import com.juggle.im.internal.model.E2EEInfo;
+ import com.juggle.im.internal.util.EncryptUtility;
++import com.juggle.im.model.ConversationBusiness;
++import com.juggle.im.model.ConversationInfo;
+ import com.juggle.im.model.ConversationTagInfo;
+ import com.juggle.im.model.FavoriteMessage;
+ import com.juggle.im.model.FriendInfo;
+ import com.juggle.im.model.GroupMember;
++import com.juggle.im.model.OwnerBusinessConversationsResult;
+ import com.juggle.im.internal.ContentTypeCenter;
+ import com.juggle.im.internal.model.ChatroomAttributeItem;
+ import com.juggle.im.internal.model.ConcreteConversationInfo;
+@@ -405,6 +408,54 @@ class PBData {
+         return m.toByteArray();
+     }
+ 
++    byte[] qryOwnerBusinessConversationsData(String cursor, int count, String[] kinds, boolean checkPairUnread, String userId, int index) {
++        Appmessages.QryConversationsReq.Builder reqBuilder = Appmessages.QryConversationsReq.newBuilder()
++                .setStartTime(0)
++                .setCount(count)
++                .setOwnerBusinessList(true)
++                .setCheckPairUnread(checkPairUnread);
++        if (!TextUtils.isEmpty(cursor)) {
++            reqBuilder.setOwnerListCursor(cursor);
++        }
++        if (kinds != null) {
++            for (String kind : kinds) {
++                if (!TextUtils.isEmpty(kind)) {
++                    reqBuilder.addKinds(kind);
++                }
++            }
++        }
++        Connect.QueryMsgBody body = Connect.QueryMsgBody.newBuilder()
++                .setIndex(index)
++                .setTopic(QRY_CONV)
++                .setTargetId(userId)
++                .setData(reqBuilder.build().toByteString())
++                .build();
++
++        mMsgCmdMap.put(index, body.getTopic());
++        Connect.ImWebsocketMsg m = createImWebsocketMsgWithQueryMsg(body);
++        return m.toByteArray();
++    }
++
++    byte[] qryOwnerBusinessConversationData(Conversation conversation, String userId, int index) {
++        Appmessages.QryConverReq.Builder reqBuilder = Appmessages.QryConverReq.newBuilder()
++                .setTargetId(conversation.getConversationId())
++                .setChannelType(channelTypeFromConversationType(conversation.getConversationType()))
++                .setOwnerBusinessList(true);
++        if (!TextUtils.isEmpty(conversation.getSubChannel())) {
++            reqBuilder.setSubChannel(conversation.getSubChannel());
++        }
++        Connect.QueryMsgBody body = Connect.QueryMsgBody.newBuilder()
++                .setIndex(index)
++                .setTopic(QRY_CONVER)
++                .setTargetId(userId)
++                .setData(reqBuilder.build().toByteString())
++                .build();
++
++        mMsgCmdMap.put(index, body.getTopic());
++        Connect.ImWebsocketMsg m = createImWebsocketMsgWithQueryMsg(body);
++        return m.toByteArray();
++    }
++
+     byte[] deleteConversationData(Conversation conversation, String userId, int index) {
+         Appmessages.Conversation c = pbConversationFromConversation(conversation).build();
+         Appmessages.ConversationsReq req = Appmessages.ConversationsReq.newBuilder()
+@@ -1689,6 +1740,12 @@ class PBData {
+                         case PBRcvObj.PBRcvType.qryPubKeysAck:
+                             obj = qryPubKeysAckWithImWebsocketMsg(queryAckMsgBody);
+                             break;
++                        case PBRcvObj.PBRcvType.qryConversationsAck:
++                            obj = qryConversationsAckWithImWebsocketMsg(queryAckMsgBody);
++                            break;
++                        case PBRcvObj.PBRcvType.qryConversationAck:
++                            obj = qryConversationAckWithImWebsocketMsg(queryAckMsgBody);
++                            break;
+ 
+                         default:
+                             break;
+@@ -1829,6 +1886,38 @@ class PBData {
+         return obj;
+     }
+ 
++    private PBRcvObj qryConversationsAckWithImWebsocketMsg(Connect.QueryAckMsgBody body) throws InvalidProtocolBufferException {
++        PBRcvObj obj = new PBRcvObj();
++        Appmessages.QryConversationsResp resp = Appmessages.QryConversationsResp.parseFrom(body.getData());
++        obj.setRcvType(PBRcvObj.PBRcvType.qryConversationsAck);
++        PBRcvObj.QryConvAck a = new PBRcvObj.QryConvAck(body);
++        List<ConversationInfo> convList = new ArrayList<>();
++        for (Appmessages.Conversation conversation : resp.getConversationsList()) {
++            if (conversation.getIsDelete() <= 0) {
++                convList.add(conversationInfoWithPBConversation(conversation));
++            }
++        }
++        OwnerBusinessConversationsResult result = new OwnerBusinessConversationsResult();
++        result.setConversations(convList);
++        result.setFinished(resp.getIsFinished());
++        result.setOwnerBusinessList(resp.getOwnerBusinessList());
++        result.setOwnerListCursor(resp.getOwnerListCursor());
++        result.setPairUnread(resp.hasPairUnread() ? resp.getPairUnread() : null);
++        a.result = result;
++        obj.mQryConvAck = a;
++        return obj;
++    }
++
++    private PBRcvObj qryConversationAckWithImWebsocketMsg(Connect.QueryAckMsgBody body) throws InvalidProtocolBufferException {
++        PBRcvObj obj = new PBRcvObj();
++        obj.setRcvType(PBRcvObj.PBRcvType.qryConversationAck);
++        Appmessages.Conversation resp = Appmessages.Conversation.parseFrom(body.getData());
++        PBRcvObj.ConversationInfoAck a = new PBRcvObj.ConversationInfoAck(body);
++        a.conversationInfo = conversationInfoWithPBConversation(resp);
++        obj.mConversationInfoAck = a;
++        return obj;
++    }
++
+     private PBRcvObj syncMsgAckWithImWebsocketMsg(Connect.QueryAckMsgBody body) throws InvalidProtocolBufferException {
+         PBRcvObj obj = new PBRcvObj();
+         Appmessages.DownMsgSet set = Appmessages.DownMsgSet.parseFrom(body.getData());
+@@ -2409,6 +2498,9 @@ class PBData {
+             }
+             message.setConversationTagInfoList(tagInfoList);
+         }
++        if (downMsg.hasConversationBusiness()) {
++            message.setConversationBusiness(conversationBusinessFromPB(downMsg.getConversationBusiness()));
++        }
+         return message;
+     }
+ 
+@@ -2520,9 +2612,26 @@ class PBData {
+             }
+             info.setTagInfoList(tagInfoList);
+         }
++        if (conversation.hasBusiness()) {
++            info.setBusiness(conversationBusinessFromPB(conversation.getBusiness()));
++        }
+         return info;
+     }
+ 
++    private ConversationBusiness conversationBusinessFromPB(Appmessages.ConversationBusiness pb) {
++        if (pb == null) {
++            return null;
++        }
++        ConversationBusiness business = new ConversationBusiness();
++        business.setType(pb.getType());
++        business.setBusinessId(pb.getBusinessId());
++        if (pb.getAvatarIdsCount() > 0) {
++            business.setAvatarIds(new ArrayList<>(pb.getAvatarIdsList()));
++        }
++        business.setReadOnly(pb.getReadOnly());
++        return business;
++    }
++
+     private CallMember callMemberWithPBRtcMember(Rtcroom.RtcMember pbMember) {
+         if (pbMember == null) {
+             return null;
+@@ -2987,6 +3096,8 @@ class PBData {
+     private static final String QRY_HIS_MSG = "qry_hismsgs";
+     private static final String QRY_HISMSG_BY_IDS = "qry_hismsg_by_ids";
+     private static final String SYNC_CONV = "sync_convers";
++    private static final String QRY_CONV = "qry_convers";
++    private static final String QRY_CONVER = "qry_conver";
+     private static final String SYNC_MSG = "sync_msgs";
+     private static final String MARK_READ = "mark_read";
+     private static final String RECALL_MSG = "recall_msg";
+@@ -3127,6 +3238,8 @@ class PBData {
+             put(QRY_USER_STATUS, PBRcvObj.PBRcvType.getUserStatusAck);
+             put(BATCH_QRY_PUBKEYS, PBRcvObj.PBRcvType.qryPubKeysAck);
+             put(UPLOAD_PUBKEY, PBRcvObj.PBRcvType.simpleQryAck);
++            put(QRY_CONV, PBRcvObj.PBRcvType.qryConversationsAck);
++            put(QRY_CONVER, PBRcvObj.PBRcvType.qryConversationAck);
+             put(S_P_MSG, PBRcvObj.PBRcvType.publishMsgAck);
+         }
+     };
+diff --git a/JuggleIM/src/main/java/com/juggle/im/internal/core/network/PBRcvObj.java b/JuggleIM/src/main/java/com/juggle/im/internal/core/network/PBRcvObj.java
+index fa74a71..2f85e50 100644
+--- a/JuggleIM/src/main/java/com/juggle/im/internal/core/network/PBRcvObj.java
++++ b/JuggleIM/src/main/java/com/juggle/im/internal/core/network/PBRcvObj.java
+@@ -11,6 +11,7 @@ import com.juggle.im.internal.model.upload.UploadQiNiuCred;
+ import com.juggle.im.model.FavoriteMessage;
+ import com.juggle.im.model.MessageContent;
+ import com.juggle.im.model.MessageReaction;
++import com.juggle.im.model.OwnerBusinessConversationsResult;
+ import com.juggle.im.model.TimePeriod;
+ import com.juggle.im.model.UserInfo;
+ 
+@@ -78,6 +79,14 @@ class PBRcvObj {
+         }
+     }
+ 
++    static class QryConvAck extends QryAck {
++        OwnerBusinessConversationsResult result;
++
++        QryConvAck(Connect.QueryAckMsgBody body) {
++            super(body);
++        }
++    }
++
+     static class SimpleQryAck extends QryAck {
+         SimpleQryAck(Connect.QueryAckMsgBody body) {
+             super(body);
+@@ -251,6 +260,8 @@ class PBRcvObj {
+         static final int getConversationTagListAck = 41;
+         static final int getUserStatusAck = 42;
+         static final int qryPubKeysAck = 43;
++        static final int qryConversationsAck = 44;
++        static final int qryConversationAck = 45;
+     }
+ 
+     public enum PBChatroomEventType {
+@@ -332,6 +343,7 @@ class PBRcvObj {
+     PublishMsgAck mPublishMsgAck;
+     QryHisMsgAck mQryHisMsgAck;
+     SyncConvAck mSyncConvAck;
++    QryConvAck mQryConvAck;
+     PublishMsgBody mPublishMsgBody;
+     PublishMsgNtf mPublishMsgNtf;
+     DisconnectMsg mDisconnectMsg;
+diff --git a/JuggleIM/src/main/java/com/juggle/im/internal/proto/appmessages.proto b/JuggleIM/src/main/java/com/juggle/im/internal/proto/appmessages.proto
+index 46e3428..d323260 100644
+--- a/JuggleIM/src/main/java/com/juggle/im/internal/proto/appmessages.proto
++++ b/JuggleIM/src/main/java/com/juggle/im/internal/proto/appmessages.proto
+@@ -142,7 +142,7 @@ message DownMsg{
+   int64 readTime = 36;
+   FriendInfo friendInfo = 37;
+   UserInfo senderInfo = 38;
+-  DownMsg originalMsg = 39;
++  ConversationBusiness conversationBusiness = 39;
+   E2ESuite e2eSuite = 40;
+ }
+ 
+@@ -435,10 +435,25 @@ message QryConversationsReq{
+   string targetId = 5;
+   ChannelType channelType = 6;
+   string tag = 7;
++  string exceptTag = 8;
++  bool ownerBusinessList = 52;
++  string ownerListCursor = 53;
++  repeated string kinds = 54;
++  bool checkPairUnread = 55;
+ }
+ message QryConversationsResp{
+   repeated Conversation conversations = 1;
+   bool isFinished = 2;
++  bool ownerBusinessList = 3;
++  string ownerListCursor = 4;
++  optional bool pairUnread = 5;
++}
++message ConversationBusiness {
++  string type = 1;
++  string businessId = 2;
++  repeated string avatarIds = 3;
++  bool readOnly = 4;
++  reserved 5;
+ }
+ message Conversation{
+   string userId = 1;
+@@ -463,6 +478,7 @@ message Conversation{
+   repeated ConverTag converTags = 20;
+   string subChannel = 21;
+   FriendInfo friendInfo = 22;
++  ConversationBusiness business = 23;
+ }
+ 
+ enum UpdLatestMsgAction{
+@@ -608,6 +624,7 @@ message QryConverReq{
+   bool isInner = 3;
+   repeated string userIds = 4;
+   string subChannel = 5;
++  bool ownerBusinessList = 52;
+ }
+ 
+ message TagConvers{
+diff --git a/JuggleIM/src/main/java/com/juggle/im/model/ConversationBusiness.java b/JuggleIM/src/main/java/com/juggle/im/model/ConversationBusiness.java
+new file mode 100644
+index 0000000..700b659
+--- /dev/null
++++ b/JuggleIM/src/main/java/com/juggle/im/model/ConversationBusiness.java
+@@ -0,0 +1,108 @@
++package com.juggle.im.model;
++
++import android.text.TextUtils;
++
++import org.json.JSONArray;
++import org.json.JSONException;
++import org.json.JSONObject;
++
++import java.util.ArrayList;
++import java.util.List;
++
++public class ConversationBusiness {
++    private String mType;
++    private String mBusinessId;
++    private List<String> mAvatarIds;
++    private boolean mReadOnly;
++
++    public String getType() {
++        return mType;
++    }
++
++    public void setType(String type) {
++        mType = type;
++    }
++
++    public String getBusinessId() {
++        return mBusinessId;
++    }
++
++    public void setBusinessId(String businessId) {
++        mBusinessId = businessId;
++    }
++
++    public List<String> getAvatarIds() {
++        return mAvatarIds;
++    }
++
++    public void setAvatarIds(List<String> avatarIds) {
++        mAvatarIds = avatarIds;
++    }
++
++    public boolean isReadOnly() {
++        return mReadOnly;
++    }
++
++    public void setReadOnly(boolean readOnly) {
++        mReadOnly = readOnly;
++    }
++
++    public String encodeToJson() {
++        JSONObject obj = new JSONObject();
++        try {
++            if (!TextUtils.isEmpty(mType)) {
++                obj.put("type", mType);
++            }
++            if (!TextUtils.isEmpty(mBusinessId)) {
++                obj.put("businessId", mBusinessId);
++            }
++            if (mAvatarIds != null && !mAvatarIds.isEmpty()) {
++                JSONArray arr = new JSONArray();
++                for (String id : mAvatarIds) {
++                    arr.put(id);
++                }
++                obj.put("avatarIds", arr);
++            }
++            if (mReadOnly) {
++                obj.put("readOnly", true);
++            }
++        } catch (JSONException e) {
++            return "";
++        }
++        return obj.toString();
++    }
++
++    public static ConversationBusiness fromJson(String json) {
++        if (TextUtils.isEmpty(json)) {
++            return null;
++        }
++        try {
++            JSONObject obj = new JSONObject(json);
++            String type = obj.optString("type", "");
++            if (TextUtils.isEmpty(type)) {
++                return null;
++            }
++            ConversationBusiness b = new ConversationBusiness();
++            b.setType(type);
++            String businessId = obj.optString("businessId", "");
++            if (!TextUtils.isEmpty(businessId)) {
++                b.setBusinessId(businessId);
++            }
++            JSONArray arr = obj.optJSONArray("avatarIds");
++            if (arr != null && arr.length() > 0) {
++                List<String> ids = new ArrayList<>(arr.length());
++                for (int i = 0; i < arr.length(); i++) {
++                    String id = arr.optString(i, "");
++                    if (!TextUtils.isEmpty(id)) {
++                        ids.add(id);
++                    }
++                }
++                b.setAvatarIds(ids);
++            }
++            b.setReadOnly(obj.optBoolean("readOnly", false));
++            return b;
++        } catch (JSONException e) {
++            return null;
++        }
++    }
++}
+diff --git a/JuggleIM/src/main/java/com/juggle/im/model/ConversationInfo.java b/JuggleIM/src/main/java/com/juggle/im/model/ConversationInfo.java
+index c1aec57..254b4d0 100644
+--- a/JuggleIM/src/main/java/com/juggle/im/model/ConversationInfo.java
++++ b/JuggleIM/src/main/java/com/juggle/im/model/ConversationInfo.java
+@@ -193,6 +193,14 @@ public class ConversationInfo {
+         return mUserInfo;
+     }
+ 
++    public ConversationBusiness getBusiness() {
++        return mBusiness;
++    }
++
++    public void setBusiness(ConversationBusiness business) {
++        mBusiness = business;
++    }
++
+     private Conversation mConversation;
+     private int mUnreadCount;
+     private boolean mHasUnread;
+@@ -205,4 +213,5 @@ public class ConversationInfo {
+     private ConversationMentionInfo mMentionInfo;
+     private GroupInfo mGInfo;
+     private UserInfo mUserInfo;
++    private ConversationBusiness mBusiness;
+ }
+diff --git a/JuggleIM/src/main/java/com/juggle/im/model/Message.java b/JuggleIM/src/main/java/com/juggle/im/model/Message.java
+index 448eebd..2dc7801 100644
+--- a/JuggleIM/src/main/java/com/juggle/im/model/Message.java
++++ b/JuggleIM/src/main/java/com/juggle/im/model/Message.java
+@@ -79,7 +79,8 @@ public class Message {
+         mIsDelete = other.isDelete();
+         mIsEdit = other.isEdit();
+         mLifeTimeAfterRead = other.getLifeTimeAfterRead();
+-        mDestroyTime = other.getDestroyTime();
++        mDestroyTime = other.getDestroyTime();
++        mConversationBusiness = other.getConversationBusiness();
+     }
+ 
+     public Conversation getConversation() {
+@@ -349,5 +350,14 @@ public class Message {
+     /// Message lifetime after it is read, in milliseconds.
+     /// The default value is 0, which means no automatic destruction after read.
+     private long mLifeTimeAfterRead;
++    public ConversationBusiness getConversationBusiness() {
++        return mConversationBusiness;
++    }
++
++    public void setConversationBusiness(ConversationBusiness conversationBusiness) {
++        mConversationBusiness = conversationBusiness;
++    }
++
++    private ConversationBusiness mConversationBusiness;
+     private UserInfo mUserInfo;
+ }
+diff --git a/JuggleIM/src/main/java/com/juggle/im/model/OwnerBusinessConversationsResult.java b/JuggleIM/src/main/java/com/juggle/im/model/OwnerBusinessConversationsResult.java
+new file mode 100644
+index 0000000..4908916
+--- /dev/null
++++ b/JuggleIM/src/main/java/com/juggle/im/model/OwnerBusinessConversationsResult.java
+@@ -0,0 +1,51 @@
++package com.juggle.im.model;
++
++import java.util.List;
++
++public class OwnerBusinessConversationsResult {
++    private List<ConversationInfo> mConversations;
++    private boolean mIsFinished;
++    private boolean mOwnerBusinessList;
++    private String mOwnerListCursor;
++    private Boolean mPairUnread;
++
++    public List<ConversationInfo> getConversations() {
++        return mConversations;
++    }
++
++    public void setConversations(List<ConversationInfo> conversations) {
++        mConversations = conversations;
++    }
++
++    public boolean isFinished() {
++        return mIsFinished;
++    }
++
++    public void setFinished(boolean finished) {
++        mIsFinished = finished;
++    }
++
++    public boolean isOwnerBusinessList() {
++        return mOwnerBusinessList;
++    }
++
++    public void setOwnerBusinessList(boolean ownerBusinessList) {
++        mOwnerBusinessList = ownerBusinessList;
++    }
++
++    public String getOwnerListCursor() {
++        return mOwnerListCursor;
++    }
++
++    public void setOwnerListCursor(String ownerListCursor) {
++        mOwnerListCursor = ownerListCursor;
++    }
++
++    public Boolean getPairUnread() {
++        return mPairUnread;
++    }
++
++    public void setPairUnread(Boolean pairUnread) {
++        mPairUnread = pairUnread;
++    }
++}

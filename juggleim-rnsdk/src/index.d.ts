@@ -16,6 +16,8 @@ import {
   GetConversationOptions,
   ConversationInfo,
   Conversation,
+  OwnerBusinessConversationsOptions,
+  OwnerBusinessConversationsResult,
   SimpleCallback,
   ConversationTagOptions,
   SendMessageObject,
@@ -214,6 +216,14 @@ export default class JuggleIM {
    * @param callback 回调函数
    */
   static createConversationInfo(
+    conversation: Conversation
+  ): Promise<ConversationInfo>;
+
+  static fetchOwnerBusinessConversations(
+    options?: OwnerBusinessConversationsOptions
+  ): Promise<OwnerBusinessConversationsResult>;
+
+  static fetchOwnerBusinessConversation(
     conversation: Conversation
   ): Promise<ConversationInfo>;
 

@@ -66,6 +66,28 @@
   [dic
       setObject:[self conversationMentionInfoToDic:conversationInfo.mentionInfo]
          forKey:@"mentionInfo"];
+  if (conversationInfo.business) {
+    [dic setObject:[self conversationBusinessToDic:conversationInfo.business]
+            forKey:@"business"];
+  }
+  return [dic copy];
+}
+
++ (NSDictionary *)conversationBusinessToDic:(JConversationBusiness *)business {
+  NSMutableDictionary *dic = [NSMutableDictionary dictionary];
+  if (!business) {
+    return dic;
+  }
+  if (business.type.length > 0) {
+    [dic setObject:business.type forKey:@"type"];
+  }
+  if (business.businessId.length > 0) {
+    [dic setObject:business.businessId forKey:@"businessId"];
+  }
+  if (business.avatarIds.count > 0) {
+    [dic setObject:business.avatarIds forKey:@"avatarIds"];
+  }
+  [dic setObject:@(business.readOnly) forKey:@"readOnly"];
   return [dic copy];
 }
 
@@ -262,6 +284,10 @@
   [dic setObject:@(message.isEdit) forKey:@"isEdit"];
   [dic setObject:@(message.destroyTime) forKey:@"destroyTime"];
   [dic setObject:@(message.lifeTimeAfterRead) forKey:@"lifeTimeAfterRead"];
+  if (message.conversationBusiness) {
+    [dic setObject:[self conversationBusinessToDic:message.conversationBusiness]
+            forKey:@"conversationBusiness"];
+  }
   return dic;
 }
 

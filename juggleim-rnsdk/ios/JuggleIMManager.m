@@ -492,6 +492,11 @@ RCT_EXPORT_METHOD(addConversationDelegate) {
   // 添加是否编辑
   dict[@"isEdit"] = @(message.isEdit);
 
+  if (message.conversationBusiness) {
+    dict[@"conversationBusiness"] =
+        [self convertConversationBusinessToDictionary:message.conversationBusiness];
+  }
+
   return dict;
 }
 
@@ -708,6 +713,26 @@ RCT_EXPORT_METHOD(addConversationDelegate) {
     dict[@"mentionInfo"] =
         [self convertConversationMentionInfoToDictionary:info.mentionInfo];
   }
+  if (info.business) {
+    dict[@"business"] =
+        [self convertConversationBusinessToDictionary:info.business];
+  }
+  return dict;
+}
+
+- (NSDictionary *)convertConversationBusinessToDictionary:
+    (JConversationBusiness *)business {
+  NSMutableDictionary *dict = [NSMutableDictionary dictionary];
+  if (business.type.length > 0) {
+    dict[@"type"] = business.type;
+  }
+  if (business.businessId.length > 0) {
+    dict[@"businessId"] = business.businessId;
+  }
+  if (business.avatarIds.count > 0) {
+    dict[@"avatarIds"] = business.avatarIds;
+  }
+  dict[@"readOnly"] = @(business.readOnly);
   return dict;
 }
 
@@ -850,6 +875,79 @@ RCT_EXPORT_METHOD(createConversationInfo : (NSDictionary *)
         reject(@"error",
                [NSString stringWithFormat:@"Error code: %ld", (long)code], nil);
       }];
+}
+
+RCT_EXPORT_METHOD(fetchOwnerBusinessConversations : (NSDictionary *)
+                      options resolver : (RCTPromiseResolveBlock)
+                          resolve rejecter : (RCTPromiseRejectBlock)reject) {
+  NSString *cursor = nil;
+  id cursorVal = options[@"cursor"];
+  if ([cursorVal isKindOfClass:[NSString class]]) {
+    cursor = cursorVal;
+  }
+  int count = 50;
+  id countVal = options[@"count"];
+  if ([countVal respondsToSelector:@selector(intValue)] && [countVal intValue] > 0) {
+    count = [countVal intValue];
+  }
+  NSArray<NSString *> *kinds = nil;
+  id kindsVal = options[@"kinds"];
+  if ([kindsVal isKindOfClass:[NSArray class]]) {
+    NSMutableArray<NSString *> *arr = [NSMutableArray array];
+    for (id item in (NSArray *)kindsVal) {
+      if ([item isKindOfClass:[NSString class]]) {
+        [arr addObject:item];
+      }
+    }
+    kinds = [arr copy];
+  }
+  BOOL checkPairUnread = NO;
+  id checkPairVal = options[@"checkPairUnread"];
+  if ([checkPairVal respondsToSelector:@selector(boolValue)]) {
+    checkPairUnread = [checkPairVal boolValue];
+  }
+  [JIM.shared.conversationManager
+      fetchOwnerBusinessConversationsWithCursor:cursor
+                                          count:count
+                                          kinds:kinds
+                                checkPairUnread:checkPairUnread
+                                        success:^(JOwnerBusinessConversationsResult *result) {
+                                          NSMutableArray *conversations = [NSMutableArray array];
+                                          for (JConversationInfo *info in result.conversations) {
+                                            [conversations addObject:[self convertConversationInfoToDictionary:info]];
+                                          }
+                                          NSMutableDictionary *dict = [NSMutableDictionary dictionary];
+                                          dict[@"conversations"] = conversations;
+                                          dict[@"isFinished"] = @(result.isFinished);
+                                          dict[@"ownerBusinessList"] = @(result.ownerBusinessList);
+                                          if (result.ownerListCursor.length > 0) {
+                                            dict[@"ownerListCursor"] = result.ownerListCursor;
+                                          }
+                                          if (result.pairUnread != nil) {
+                                            dict[@"pairUnread"] = result.pairUnread;
+                                          }
+                                          resolve(dict);
+                                        }
+                                          error:^(JErrorCode code) {
+                                            reject(@"error",
+                                                   [NSString stringWithFormat:@"Error code: %ld", (long)code], nil);
+                                          }];
+}
+
+RCT_EXPORT_METHOD(fetchOwnerBusinessConversation : (NSDictionary *)
+                      conversationMap resolver : (RCTPromiseResolveBlock)
+                          resolve rejecter : (RCTPromiseRejectBlock)reject) {
+  JConversation *conversation =
+      [self convertDictionaryToConversation:conversationMap];
+  [JIM.shared.conversationManager
+      fetchOwnerBusinessConversationWith:conversation
+                                 success:^(JConversationInfo *info) {
+                                   resolve([self convertConversationInfoToDictionary:info]);
+                                 }
+                                   error:^(JErrorCode code) {
+                                     reject(@"error",
+                                            [NSString stringWithFormat:@"Error code: %ld", (long)code], nil);
+                                   }];
 }
 
 /**

@@ -275,6 +275,28 @@ export class StreamTextMessageContent extends MessageContent {
  * @property {MessageMentionInfo} mentionInfo - 消息提及信息
  * @property {Message} [referredMessage] - 引用的消息
  */
+export interface ConversationBusiness {
+    type?: string;
+    businessId?: string;
+    avatarIds?: string[];
+    readOnly?: boolean;
+}
+
+export interface OwnerBusinessConversationsOptions {
+    cursor?: string;
+    count?: number;
+    kinds?: string[];
+    checkPairUnread?: boolean;
+}
+
+export interface OwnerBusinessConversationsResult {
+    conversations: ConversationInfo[];
+    isFinished: boolean;
+    ownerBusinessList: boolean;
+    ownerListCursor?: string;
+    pairUnread?: boolean;
+}
+
 export interface Message {
     clientMsgNo: number;
     localAttribute: string;
@@ -294,6 +316,7 @@ export interface Message {
     groupMessageReadInfo?: GroupMessageReadInfo;
     mentionInfo: MessageMentionInfo;
     referredMessage?: Message;
+    conversationBusiness?: ConversationBusiness;
 }
 
 /**
@@ -471,6 +494,7 @@ export interface ConversationInfo {
     name?: string;
     avatar?: string;
     extra?: {};
+    business?: ConversationBusiness;
 }
 
 /**

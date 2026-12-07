@@ -19,6 +19,13 @@ if [[ ! -e "$sdk_dir/.git" ]]; then
   git clone --depth 1 --branch master --single-branch "$url" "$sdk_dir"
 fi
 
+patch_file="$package_root/patches/imsdk-$platform.patch"
+
+if [[ -f "$patch_file" && -e "$sdk_dir/.git" ]]; then
+  git -C "$sdk_dir" reset --hard >/dev/null
+  git -C "$sdk_dir" clean -fd >/dev/null
+fi
+
 if [[ -n "$(git -C "$sdk_dir" status --porcelain)" ]]; then
   echo "Cannot update $sdk_dir: local SDK changes are present. Commit or stash them first." >&2
   exit 1
@@ -26,4 +33,7 @@ fi
 
 git -C "$sdk_dir" fetch "$url" refs/heads/master
 git -C "$sdk_dir" checkout --detach FETCH_HEAD
+if [[ -f "$patch_file" ]]; then
+  git -C "$sdk_dir" apply "$patch_file"
+fi
 printf '%s SDK: %s\n' "$platform" "$(git -C "$sdk_dir" rev-parse HEAD)"

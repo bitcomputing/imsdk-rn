@@ -22,8 +22,10 @@ import com.juggle.im.model.ConversationMentionInfo;
 import com.juggle.im.model.GetMessageOptions;
 import com.juggle.im.model.Message;
 import com.juggle.im.model.Conversation;
+import com.juggle.im.model.ConversationBusiness;
 import com.juggle.im.model.ConversationInfo;
 import com.juggle.im.model.MessageMentionInfo;
+import com.juggle.im.model.OwnerBusinessConversationsResult;
 import com.juggle.im.model.MessageReaction;
 import com.juggle.im.model.MediaMessageContent;
 import com.juggle.im.model.MessageReactionItem;
@@ -627,6 +629,10 @@ public class JuggleIMManager extends ReactContextBaseJavaModule {
         // 添加是否编辑
         map.putBoolean("isEdit", message.isEdit());
 
+        if (message.getConversationBusiness() != null) {
+            map.putMap("conversationBusiness", convertConversationBusinessToMap(message.getConversationBusiness()));
+        }
+
         return map;
     }
 
@@ -1224,6 +1230,74 @@ public class JuggleIMManager extends ReactContextBaseJavaModule {
                 });
     }
 
+    @ReactMethod
+    public void fetchOwnerBusinessConversations(ReadableMap options, Promise promise) {
+        String cursor = options != null && options.hasKey("cursor") && !options.isNull("cursor")
+                ? options.getString("cursor")
+                : null;
+        int count = options != null && options.hasKey("count") && !options.isNull("count")
+                ? options.getInt("count")
+                : 50;
+        String[] kinds = null;
+        if (options != null && options.hasKey("kinds") && !options.isNull("kinds")) {
+            ReadableArray kindsArr = options.getArray("kinds");
+            if (kindsArr != null) {
+                kinds = new String[kindsArr.size()];
+                for (int i = 0; i < kindsArr.size(); i++) {
+                    kinds[i] = kindsArr.getString(i);
+                }
+            }
+        }
+        boolean checkPairUnread = options != null && options.hasKey("checkPairUnread") && !options.isNull("checkPairUnread")
+                && options.getBoolean("checkPairUnread");
+
+        com.juggle.im.JIM.getInstance().getConversationManager()
+                .fetchOwnerBusinessConversations(cursor, count, kinds, checkPairUnread, new IConversationManager.IFetchOwnerBusinessConversationsCallback() {
+                    @Override
+                    public void onSuccess(OwnerBusinessConversationsResult result) {
+                        WritableMap map = new WritableNativeMap();
+                        WritableArray conversations = new WritableNativeArray();
+                        if (result != null && result.getConversations() != null) {
+                            for (ConversationInfo info : result.getConversations()) {
+                                conversations.pushMap(convertConversationInfoToMap(info));
+                            }
+                        }
+                        map.putArray("conversations", conversations);
+                        map.putBoolean("isFinished", result != null && result.isFinished());
+                        map.putBoolean("ownerBusinessList", result != null && result.isOwnerBusinessList());
+                        if (result != null && result.getOwnerListCursor() != null && !result.getOwnerListCursor().isEmpty()) {
+                            map.putString("ownerListCursor", result.getOwnerListCursor());
+                        }
+                        if (result != null && result.getPairUnread() != null) {
+                            map.putBoolean("pairUnread", result.getPairUnread());
+                        }
+                        promise.resolve(map);
+                    }
+
+                    @Override
+                    public void onError(int errorCode) {
+                        promise.reject("error", "Error code: " + errorCode);
+                    }
+                });
+    }
+
+    @ReactMethod
+    public void fetchOwnerBusinessConversation(ReadableMap conversationMap, Promise promise) {
+        Conversation conversation = convertMapToConversation(conversationMap);
+        com.juggle.im.JIM.getInstance().getConversationManager()
+                .fetchOwnerBusinessConversation(conversation, new IConversationManager.ICreateConversationInfoCallback() {
+                    @Override
+                    public void onSuccess(ConversationInfo info) {
+                        promise.resolve(convertConversationInfoToMap(info));
+                    }
+
+                    @Override
+                    public void onError(int errorCode) {
+                        promise.reject("error", "Error code: " + errorCode);
+                    }
+                });
+    }
+
     /**
      * 删除会话信息
      */
@@ -1383,6 +1457,32 @@ public class JuggleIMManager extends ReactContextBaseJavaModule {
             map.putMap("mentionInfo", convertConversationMentionInfoToMap(info.getMentionInfo()));
         }
 
+        if (info.getBusiness() != null) {
+            map.putMap("business", convertConversationBusinessToMap(info.getBusiness()));
+        }
+
+        return map;
+    }
+
+    private WritableMap convertConversationBusinessToMap(ConversationBusiness business) {
+        WritableMap map = new WritableNativeMap();
+        if (business == null) {
+            return map;
+        }
+        if (business.getType() != null && !business.getType().isEmpty()) {
+            map.putString("type", business.getType());
+        }
+        if (business.getBusinessId() != null && !business.getBusinessId().isEmpty()) {
+            map.putString("businessId", business.getBusinessId());
+        }
+        if (business.getAvatarIds() != null && !business.getAvatarIds().isEmpty()) {
+            WritableArray ids = new WritableNativeArray();
+            for (String id : business.getAvatarIds()) {
+                ids.pushString(id);
+            }
+            map.putArray("avatarIds", ids);
+        }
+        map.putBoolean("readOnly", business.isReadOnly());
         return map;
     }
 
