@@ -25,6 +25,11 @@ module NativeSDKMetadata
     headers = target.headers_build_phase.files.select do |file|
       (file.settings || {}).fetch('ATTRIBUTES', []).include?('Public')
     end.map { |file| file.file_ref.real_path.relative_path_from(ROOT).to_s }
+    extra_public_headers = [
+      'native/imsdk-ios/JuggleIM/JuggleIM/model/JConversationBusiness.h',
+      'native/imsdk-ios/JuggleIM/JuggleIM/model/JOwnerBusinessConversationsResult.h',
+    ].select { |rel| ROOT.join(rel).exist? }
+    headers = (headers + extra_public_headers).uniq
     raise 'No public JuggleIM headers found' if headers.empty?
     headers.sort
   end
