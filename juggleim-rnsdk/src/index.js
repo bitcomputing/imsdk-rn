@@ -688,12 +688,22 @@ class JuggleIM {
     return JMI.createConversationInfo(conversation);
   }
 
-  static fetchOwnerBusinessConversations(options = {}) {
-    return JMI.fetchOwnerBusinessConversations(options);
+  static async fetchOwnerBusinessConversations(options = {}) {
+    const result = await JMI.fetchOwnerBusinessConversations(options);
+    if (result && Array.isArray(result.conversations)) {
+      result.conversations = await this.buildConversationInfoList(
+        result.conversations
+      );
+    }
+    return result;
   }
 
-  static fetchOwnerBusinessConversation(conversation) {
-    return JMI.fetchOwnerBusinessConversation(conversation);
+  static async fetchOwnerBusinessConversation(conversation) {
+    const info = await JMI.fetchOwnerBusinessConversation(conversation);
+    if (info) {
+      await this.buildConversationInfoList([info]);
+    }
+    return info;
   }
 
   /**

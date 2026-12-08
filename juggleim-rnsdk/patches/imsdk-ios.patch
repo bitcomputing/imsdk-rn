@@ -105,7 +105,7 @@ index 96a07d4..3d26d08 100644
  + (NSString *)dropConversationIndex1;
  + (NSString *)dropConversationTagIndex1;
 diff --git a/JuggleIM/JuggleIM/internal/core/db/JConversationDB.m b/JuggleIM/JuggleIM/internal/core/db/JConversationDB.m
-index 2e7852f..14855df 100644
+index 2e7852f..3219cde 100644
 --- a/JuggleIM/JuggleIM/internal/core/db/JConversationDB.m
 +++ b/JuggleIM/JuggleIM/internal/core/db/JConversationDB.m
 @@ -39,6 +39,7 @@
@@ -143,12 +143,19 @@ index 2e7852f..14855df 100644
  NSString *const jAlterConversationTagAddSubChannel = @"ALTER TABLE conversation_tag ADD COLUMN subchannel VARCHAR (64) DEFAULT ''";
  NSString *const jDropConversationIndex1 = @"DROP INDEX IF EXISTS idx_conversation";
  NSString *const jDropConversationTagIndex1 = @"DROP INDEX IF EXISTS idx_conversation_tag";
-@@ -220,11 +223,16 @@ - (void)insertConversations:(NSArray<JConcreteConversationInfo *> *)conversation
+@@ -220,11 +223,23 @@ - (void)insertConversations:(NSArray<JConcreteConversationInfo *> *)conversation
                  lastMsgMentionInfo = @"";
              }
              if (info) {
 +                if (!obj.business && info.business) {
 +                    obj.business = info.business;
++                }
++                if (!lastMessage && info.lastMessage) {
++                    lastMessage = (JConcreteMessage *)info.lastMessage;
++                    obj.lastMessage = lastMessage;
++                    data = [lastMessage.content encode];
++                    content = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
++                    lastMsgMentionInfo = lastMessage.mentionInfo != nil ? [lastMessage.mentionInfo encodeToJson] : @"";
 +                }
 +                NSString *businessJson = obj.business ? [obj.business toJsonString] : @"";
                  [updateConversations addObject:obj];
@@ -162,7 +169,7 @@ index 2e7852f..14855df 100644
              }
          }];
      }];
-@@ -723,6 +731,10 @@ + (NSString *)alterConversationInfoAddSubChannel {
+@@ -723,6 +738,10 @@ + (NSString *)alterConversationInfoAddSubChannel {
      return jAlterConversationInfoAddSubChannel;
  }
  
@@ -173,9 +180,59 @@ index 2e7852f..14855df 100644
  + (NSString *)alterConversationTagAddSubChannel {
      return jAlterConversationTagAddSubChannel;
  }
-@@ -796,6 +808,10 @@ - (JConcreteConversationInfo *)conversationInfoWith:(JFMResultSet *)rs {
-     lastMessage.msgIndex = [rs longLongIntForColumn:jLastMessageIndex];
-     info.lastMessage = lastMessage;
+@@ -772,30 +791,38 @@ - (JConcreteConversationInfo *)conversationInfoWith:(JFMResultSet *)rs {
+     info.mute = [rs boolForColumn:jMute];
+     info.mentionInfo = [JConversationMentionInfo decodeFromJson:[rs stringForColumn:jConversationMentionInfo]];
+     info.unreadCount = (int)([rs longLongIntForColumn:jLastMessageIndex] - info.lastReadMessageIndex);
+-    JConcreteMessage *lastMessage = [[JConcreteMessage alloc] init];
+-    lastMessage.conversation = c;
+-    lastMessage.contentType = [rs stringForColumn:jLastMessageType];
+-    lastMessage.messageId = [rs stringForColumn:jLastMessageId];
+-    lastMessage.clientUid = [rs stringForColumn:jLastMessageClientUid];
+-    lastMessage.direction = [rs intForColumn:jLastMessageDirection];
+-    lastMessage.messageState = [rs intForColumn:jLastMessageState];
+-    lastMessage.hasRead = [rs boolForColumn:jLastMessageHasRead];
+-    lastMessage.timestamp = [rs longLongIntForColumn:jLastMessageTimestamp];
+-    lastMessage.senderUserId = [rs stringForColumn:jLastMessageSender];
+-    lastMessage.clientMsgNo = [rs intForColumn:jLastMessageClientMsgNo];
+-    NSString *content = [rs stringForColumn:jLastMessageContent];
+-    NSData *data = [content dataUsingEncoding:NSUTF8StringEncoding];
+-    lastMessage.content = [[JContentTypeCenter shared] contentWithData:data
+-                                                           contentType:lastMessage.contentType];
+-    
+-    NSString * lastMsgMentionInfo = [rs stringForColumn:jLastMessageMentionInfo];
+-    if(lastMsgMentionInfo != nil){
+-        lastMessage.mentionInfo = [JMessageMentionInfo decodeFromJson:[rs stringForColumn:jLastMessageMentionInfo]];
++    NSString *lastMsgId = [rs stringForColumn:jLastMessageId];
++    NSString *lastMsgType = [rs stringForColumn:jLastMessageType];
++    if (lastMsgId.length > 0 || lastMsgType.length > 0) {
++        JConcreteMessage *lastMessage = [[JConcreteMessage alloc] init];
++        lastMessage.conversation = c;
++        lastMessage.contentType = lastMsgType;
++        lastMessage.messageId = lastMsgId;
++        lastMessage.clientUid = [rs stringForColumn:jLastMessageClientUid];
++        lastMessage.direction = [rs intForColumn:jLastMessageDirection];
++        lastMessage.messageState = [rs intForColumn:jLastMessageState];
++        lastMessage.hasRead = [rs boolForColumn:jLastMessageHasRead];
++        lastMessage.timestamp = [rs longLongIntForColumn:jLastMessageTimestamp];
++        lastMessage.senderUserId = [rs stringForColumn:jLastMessageSender];
++        lastMessage.clientMsgNo = [rs intForColumn:jLastMessageClientMsgNo];
++        NSString *content = [rs stringForColumn:jLastMessageContent];
++        NSData *data = [content dataUsingEncoding:NSUTF8StringEncoding];
++        lastMessage.content = [[JContentTypeCenter shared] contentWithData:data
++                                                               contentType:lastMessage.contentType];
++        
++        NSString * lastMsgMentionInfo = [rs stringForColumn:jLastMessageMentionInfo];
++        if(lastMsgMentionInfo != nil){
++            lastMessage.mentionInfo = [JMessageMentionInfo decodeFromJson:[rs stringForColumn:jLastMessageMentionInfo]];
++        }
++        lastMessage.seqNo = [rs longLongIntForColumn:jLastMessageSeqNo];
++        lastMessage.msgIndex = [rs longLongIntForColumn:jLastMessageIndex];
++        info.lastMessage = lastMessage;
+     }
+-    lastMessage.seqNo = [rs longLongIntForColumn:jLastMessageSeqNo];
+-    lastMessage.msgIndex = [rs longLongIntForColumn:jLastMessageIndex];
+-    info.lastMessage = lastMessage;
      info.hasUnread = [rs boolForColumn:jHasUnread];
 +    NSString *businessJson = [rs stringForColumn:jBusiness];
 +    if (businessJson.length > 0) {
@@ -364,7 +421,7 @@ index 4d5226b..e33a23b 100644
                         inConversation:(JConversation *)conversation
                                  index:(int)index;
 diff --git a/JuggleIM/JuggleIM/internal/core/network/data/JPBData.m b/JuggleIM/JuggleIM/internal/core/network/data/JPBData.m
-index 5523c44..ef40124 100644
+index 5523c44..c617e26 100644
 --- a/JuggleIM/JuggleIM/internal/core/network/data/JPBData.m
 +++ b/JuggleIM/JuggleIM/internal/core/network/data/JPBData.m
 @@ -116,6 +116,8 @@ typedef NS_ENUM(NSUInteger, JQos) {
@@ -399,7 +456,20 @@ index 5523c44..ef40124 100644
      
      return msg;
  }
-@@ -2773,9 +2784,26 @@ - (JConcreteConversationInfo *)conversationWithPBConversation:(Conversation *)co
+@@ -2728,8 +2739,10 @@ - (JConcreteConversationInfo *)conversationWithPBConversation:(Conversation *)co
+     c.subChannel = conversation.subChannel;
+     info.conversation = c;
+     info.sortTime = conversation.sortTime;
+-    JConcreteMessage *lastMessage = [self messageWithDownMsg:conversation.msg];
+-    info.lastMessage = lastMessage;
++    if (conversation.hasMsg && (conversation.msg.msgId.length > 0 || conversation.msg.msgType.length > 0)) {
++        JConcreteMessage *lastMessage = [self messageWithDownMsg:conversation.msg];
++        info.lastMessage = lastMessage;
++    }
+     info.lastReadMessageIndex = conversation.latestReadIndex;
+     info.lastMessageIndex = conversation.latestUnreadIndex;
+     info.unreadCount = (int)conversation.unreadCount;
+@@ -2773,9 +2786,26 @@ - (JConcreteConversationInfo *)conversationWithPBConversation:(Conversation *)co
          }
          info.tagIdList = [tagIdList copy];
      }
@@ -426,7 +496,7 @@ index 5523c44..ef40124 100644
  -(JConversationMentionMessage *)mentionMsgWithPBMentionMsg:(MentionMsg *)mentionMsg{
      if (mentionMsg == nil) {
          return nil;
-@@ -2844,6 +2872,105 @@ - (JPBRcvObj *)syncConversationsAckWithImWebsocketMsg:(QueryAckMsgBody *)body {
+@@ -2844,6 +2874,105 @@ - (JPBRcvObj *)syncConversationsAckWithImWebsocketMsg:(QueryAckMsgBody *)body {
      return obj;
  }
  
@@ -532,7 +602,7 @@ index 5523c44..ef40124 100644
  - (JPBRcvObj *)syncMsgsAckWithImWebsocketMsg:(QueryAckMsgBody *)body {
      JPBRcvObj *obj = [[JPBRcvObj alloc] init];
      NSError *e = nil;
-@@ -3585,6 +3712,8 @@ - (JPBRcvType)ackTypeWithCmd:(NSString *)cmd {
+@@ -3585,6 +3714,8 @@ - (JPBRcvType)ackTypeWithCmd:(NSString *)cmd {
  - (NSDictionary *)cmdAckPair {
      return @{kQryHisMsgs:@(JPBRcvTypeQryHisMsgsAck),
               kSyncConvers:@(JPBRcvTypeSyncConvsAck),
