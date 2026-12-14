@@ -13,7 +13,7 @@ index 2c1cfa2..6dcfbcd 100644
  #import <JuggleIM/JMessageProtocol.h>
  #import <JuggleIM/JuggleIMConst.h>
 diff --git a/JuggleIM/JuggleIM/internal/JConversationManager.m b/JuggleIM/JuggleIM/internal/JConversationManager.m
-index b5fbea8..962ee7a 100644
+index b5fbea8..36a1a01 100644
 --- a/JuggleIM/JuggleIM/internal/JConversationManager.m
 +++ b/JuggleIM/JuggleIM/internal/JConversationManager.m
 @@ -56,6 +56,75 @@ - (JConversationInfo *)getConversationInfo:(JConversation *)conversation {
@@ -92,6 +92,26 @@ index b5fbea8..962ee7a 100644
  - (NSArray<JConversationInfo *> *)getConversationInfoListWithTypes:(NSArray<NSNumber *> *)conversationTypes
                                                               count:(int)count
                                                           timestamp:(long long)ts
+@@ -1248,6 +1317,9 @@ - (void)addOrUpdateConversationsIfNeed:(NSArray <JConcreteMessage *> *)messages
+                 addInfo.mentionInfo = mentionInfo;
+             }
+             addInfo.mute = message.isMute;
++            if (message.conversationBusiness) {
++                addInfo.business = message.conversationBusiness;
++            }
+             [conversations addObject:addInfo];
+         } else {
+             if (mentionInfo) {
+@@ -1271,6 +1343,9 @@ - (void)addOrUpdateConversationsIfNeed:(NSArray <JConcreteMessage *> *)messages
+                 info.sortTime = message.timestamp;
+             }
+             info.lastMessage = message;
++            if (message.conversationBusiness) {
++                info.business = message.conversationBusiness;
++            }
+         }
+     }
+     [self.core.dbManager insertConversations:conversations completion:^(NSArray<JConcreteConversationInfo *> * _Nonnull insertConversations, NSArray<JConcreteConversationInfo *> * _Nonnull updateConversations) {
 diff --git a/JuggleIM/JuggleIM/internal/core/db/JConversationDB.h b/JuggleIM/JuggleIM/internal/core/db/JConversationDB.h
 index 96a07d4..3d26d08 100644
 --- a/JuggleIM/JuggleIM/internal/core/db/JConversationDB.h

@@ -36,7 +36,7 @@ index 6f4df24..57a28e3 100644
      List<ConversationInfo> getConversationInfoList();
  
 diff --git a/JuggleIM/src/main/java/com/juggle/im/internal/ConversationManager.java b/JuggleIM/src/main/java/com/juggle/im/internal/ConversationManager.java
-index f0d713c..f2caa21 100644
+index f0d713c..e04bc32 100644
 --- a/JuggleIM/src/main/java/com/juggle/im/internal/ConversationManager.java
 +++ b/JuggleIM/src/main/java/com/juggle/im/internal/ConversationManager.java
 @@ -28,6 +28,7 @@ import com.juggle.im.model.GroupInfo;
@@ -134,6 +134,26 @@ index f0d713c..f2caa21 100644
      @Override
      public List<ConversationInfo> getConversationInfoList() {
          return mCore.getDbManager().getConversationInfoList();
+@@ -1299,6 +1380,9 @@ public class ConversationManager implements IConversationManager, MessageManager
+                 info.setMentionInfo(mentionInfo);
+             }
+             info.setMute(message.isMute());
++            if (message.getConversationBusiness() != null) {
++                info.setBusiness(message.getConversationBusiness());
++            }
+             conversationInfoMap.put(message.getConversation(), info);
+             return;
+         }
+@@ -1327,6 +1411,9 @@ public class ConversationManager implements IConversationManager, MessageManager
+         info.setMute(message.isMute());
+         //Update the latest message
+         info.setLastMessage(message);
++        if (message.getConversationBusiness() != null) {
++            info.setBusiness(message.getConversationBusiness());
++        }
+     }
+ 
+     //Extract ConversationMentionInfo
 diff --git a/JuggleIM/src/main/java/com/juggle/im/internal/core/db/ConversationSql.java b/JuggleIM/src/main/java/com/juggle/im/internal/core/db/ConversationSql.java
 index 686052d..673123d 100644
 --- a/JuggleIM/src/main/java/com/juggle/im/internal/core/db/ConversationSql.java
